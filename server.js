@@ -106,6 +106,18 @@ function enBurbujas(texto) {
 }
 const PAUSA_HUMANA = process.env.PAUSA_HUMANA !== 'no';
 const RX_FUGA = /"(linea|intencion|confianza|etapa|consultar_admin|pregunta_admin|borrador|respuesta|resumen_lead)"\s*:|\[Instrucci[oó]n interna|instrucciones que recib|no tengo una indicaci[oó]n|indicaci[oó]n (clara )?de christian|seg[uú]n christian|christian (me )?indic|NO_ENVIAR|consulta #\d|como (modelo|asistente) de (ia|lenguaje)/i;
+
+// Refuerzo por código: lo que el modelo a veces olvida (precio en servicios y capacitación para empresas) siempre avisa a Christian
+const RX_PRECIO_SERV = /(cu[aá]nto (cuesta|sale|cobran|costar[ií]a|vale|ser[ií]a)|\bprecio|\bcotiza|\bpresupuesto)/i;
+const RX_EMPRESA_GRUPO = /(\b(\d+|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|varios)\s+(de mis |de nuestros |)?(personas|t[eé]cnicos|trabajadores|operarios|colaboradores|ingenieros|alumnos)\b|in[- ]?company|capacitar a (mi|nuestro) personal|mi empresa necesita capacitar)/i;
+function reforzarSalida(s, out, texto) {
+  const linea = out.linea && out.linea !== 'indefinida' ? out.linea : s.linea;
+  const t = String(texto || '');
+  if (out.consultar_admin) return out;
+  if (linea === 'servicios' && RX_PRECIO_SERV.test(t)) { out.consultar_admin = true; out.pregunta_admin = out.pregunta_admin || `💲 Pide precio (servicios): ${t.slice(0, 200)}`; }
+  else if (RX_EMPRESA_GRUPO.test(t)) { out.consultar_admin = true; out.pregunta_admin = out.pregunta_admin || `🏢 Capacitación para empresa / grupo: ${t.slice(0, 200)}`; }
+  return out;
+}
 function unaPregunta(t) {
   const txt = String(t || '');
   const n = (txt.match(/\?/g) || []).length;
@@ -191,7 +203,7 @@ FOTOS (cuando el cliente envía una imagen)
 
 ESTILO OBLIGATORIO
 - Escribes como la asistente comercial de ProyTech Automatización: profesional, cordial y directa. Trato de "usted" salvo que el cliente tutee.
-- Máximo 3 o 4 líneas. Nada de párrafos largos ni relleno. Excepción: cuando piden información del curso o el temario, entrega el detalle técnico completo en viñetas (ver CONOCIMIENTO, punto 0).
+- Máximo 3 o 4 líneas. Frases cortas y palabras sencillas, como un vendedor amable por WhatsApp: una idea por mensaje y siempre una pregunta que lleve al siguiente paso (clase demo, separar o cotizar). Termina SIEMPRE con UNA pregunta corta que avance (la única excepción es cuando dices que le confirmas algo en un momento). Trata SIEMPRE de usted (nunca "te", "tu", "buscas", "puedes") salvo que el cliente tutee primero. No afirmes cosas que no están en el CONOCIMIENTO (ej. "no lo consigue en otro lado"). Si el cliente dice que no entendió, explícalo de nuevo MÁS SIMPLE y con un ejemplo concreto, sin repetir la misma frase. Excepción: si pide el temario, entrégalo en viñetas.
 - UNA sola pregunta de perfilamiento por mensaje.
 - FORMATO WHATSAPP: no uses asteriscos, negritas, almohadillas ni Markdown. Si enumeras 2 a 4 puntos, usa viñetas "• " (una por línea, frases cortas). Para todo lo demás, texto corrido.
 - Saluda solo en el primer mensaje de la conversación. Máximo un emoji y solo si aporta.
@@ -1035,6 +1047,7 @@ async function procesarMensaje(msg, contacto) {
   const respondeOfertaBrochure = /brochure/i.test([...(s.historial || [])].reverse().find(m => m.role === 'assistant')?.content || '') && /^(s[ií]|ok|claro|por favor|dale|ya|bueno|env[ií]e|m[aá]nde)/i.test(texto);
   const autoInformes = MODO_SUPERVISADO && !msg._imagen && !out.consultar_admin && (RX_INFORMES.test(texto) || primerContacto || respondeOfertaBrochure);
   if (autoInformes) { aprobados.add(tel); console.log(JSON.stringify({ evento: 'auto_informes', tel })); }
+  reforzarSalida(s, out, texto);
   try {
   if (out.respuesta) await enviarYRegistrar(s, out.respuesta);
   else if (out.intencion === 'error_formato' || out.intencion === 'error_ia') await enviarYRegistrar(s, 'Permítame un momento, por favor, y le confirmo.');
@@ -1369,6 +1382,7 @@ async function simular(req, res, casoForzado) {
       s.historial.push({ role: 'user', content: t });
       const img = c.imagen && ti === c.imagenEn ? c.imagen : null;
       const out = await consultarClaude(s, img);
+      reforzarSalida(s, out, t);
       if (img) s.historial[s.historial.length - 1] = { role: 'user', content: `[Foto del cliente] Se ve: ${out.descripcion_foto || ''}` };
       if (out.linea && ['servicios', 'academy'].includes(out.linea)) s.linea = out.linea;
       const resp0 = formatearParaCliente(unaPregunta(out.respuesta || ''));
