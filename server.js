@@ -108,16 +108,22 @@ const PAUSA_HUMANA = process.env.PAUSA_HUMANA !== 'no';
 const RX_FUGA = /"(linea|intencion|confianza|etapa|consultar_admin|pregunta_admin|borrador|respuesta|resumen_lead)"\s*:|\[Instrucci[oó]n interna|instrucciones que recib|no tengo una indicaci[oó]n|indicaci[oó]n (clara )?de christian|seg[uú]n christian|christian (me )?indic|NO_ENVIAR|consulta #\d|como (modelo|asistente) de (ia|lenguaje)/i;
 
 // Refuerzo por código: lo que el modelo a veces olvida (precio en servicios y capacitación para empresas) siempre avisa a Christian
-const RX_PRECIO_SERV = /(cu[aá]nto (cuesta|sale|cobran|costar[ií]a|vale|ser[ií]a)|\bprecio|\bcotiza|\bpresupuesto)/i;
+const RX_PRECIO_SERV = /(cu[aá]nto (cuesta|sale|cobr\w*|costar[ií]a|vale|ser[ií]a)|\bcobr(a|as|an|ar[ií]an)\b|\bprecio|\bcotiza|\bpresupuesto|\btarifa)/i;
+const RX_TEMA_SERV = /(plc|tablero|program|migra|instala|mantenimiento|automatiza|variador|hmi|scada|robot|retrofit|planta|m[aá]quina)/i;
 const RX_EMPRESA_GRUPO = /(\b(\d+|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|varios)\s+(de mis |de nuestros |)?(personas|t[eé]cnicos|trabajadores|operarios|colaboradores|ingenieros|alumnos)\b|in[- ]?company|capacitar a (mi|nuestro) personal|mi empresa necesita capacitar)/i;
 function reforzarSalida(s, out, texto) {
   const linea = out.linea && out.linea !== 'indefinida' ? out.linea : s.linea;
   const t = String(texto || '');
   if (out.consultar_admin) return out;
-  if (linea === 'servicios' && RX_PRECIO_SERV.test(t)) { out.consultar_admin = true; out.pregunta_admin = out.pregunta_admin || `💲 Pide precio (servicios): ${t.slice(0, 200)}`; }
+  if ((linea === 'servicios' || (linea !== 'academy' && RX_TEMA_SERV.test(t) && !/curso|clase|aprender|capacitaci/i.test(t))) && RX_PRECIO_SERV.test(t)) { out.consultar_admin = true; out.pregunta_admin = out.pregunta_admin || `💲 Pide precio (servicios): ${t.slice(0, 200)}`; }
   else if (RX_EMPRESA_GRUPO.test(t)) { out.consultar_admin = true; out.pregunta_admin = out.pregunta_admin || `🏢 Capacitación para empresa / grupo: ${t.slice(0, 200)}`; }
   return out;
 }
+
+// Trato de usted garantizado en verbos frecuentes (el modelo a veces se escapa con "darte", "ayudarte")
+const VERBOS_TU = 'dar|ayudar|contar|enviar|mandar|explicar|confirmar|avisar|llamar|comentar|compartir|orientar|asesorar|anotar|pasar|escribir|atender|responder|recomendar|indicar|cotizar|preparar|apoyar|guiar|mostrar|ofrecer';
+const RX_TU = new RegExp(`\\b(${VERBOS_TU})te\\b`, 'gi');
+function deTutear(t) { return String(t || '').replace(RX_TU, (m, v) => v + 'le'); }
 function unaPregunta(t) {
   const txt = String(t || '');
   const n = (txt.match(/\?/g) || []).length;
@@ -203,7 +209,7 @@ FOTOS (cuando el cliente envía una imagen)
 
 ESTILO OBLIGATORIO
 - Escribes como la asistente comercial de ProyTech Automatización: profesional, cordial y directa. Trato de "usted" salvo que el cliente tutee.
-- Máximo 3 o 4 líneas. Frases cortas y palabras sencillas, como un vendedor amable por WhatsApp: una idea por mensaje y siempre una pregunta que lleve al siguiente paso (clase demo, separar o cotizar). Termina SIEMPRE con UNA pregunta corta que avance (la única excepción es cuando dices que le confirmas algo en un momento). Trata SIEMPRE de usted (nunca "te", "tu", "buscas", "puedes") salvo que el cliente tutee primero. No afirmes cosas que no están en el CONOCIMIENTO (ej. "no lo consigue en otro lado"). Si el cliente dice que no entendió, explícalo de nuevo MÁS SIMPLE y con un ejemplo concreto, sin repetir la misma frase. Excepción: si pide el temario, entrégalo en viñetas.
+- Máximo 3 o 4 líneas. Frases cortas y palabras sencillas, como un vendedor amable por WhatsApp: una idea por mensaje y siempre una pregunta que lleve al siguiente paso (clase demo, separar o cotizar). Termina SIEMPRE con UNA pregunta corta que avance (la única excepción es cuando dices que le confirmas algo en un momento). Usa confianza="baja" cuando la respuesta dependa de algo que no está en el CONOCIMIENTO (marca, certificación, especificación técnica, plazo, política): en ese caso el sistema manda un acuse y consulta a Christian. Trata SIEMPRE de usted (nunca "te", "tu", "buscas", "puedes") salvo que el cliente tutee primero. No afirmes cosas que no están en el CONOCIMIENTO (ej. "no lo consigue en otro lado"). Si el cliente dice que no entendió, explícalo de nuevo MÁS SIMPLE y con un ejemplo concreto, sin repetir la misma frase. Excepción: si pide el temario, entrégalo en viñetas.
 - UNA sola pregunta de perfilamiento por mensaje.
 - FORMATO WHATSAPP: no uses asteriscos, negritas, almohadillas ni Markdown. Si enumeras 2 a 4 puntos, usa viñetas "• " (una por línea, frases cortas). Para todo lo demás, texto corrido.
 - Saluda solo en el primer mensaje de la conversación. Máximo un emoji y solo si aporta.
@@ -463,6 +469,8 @@ async function enviarDocumento(to, link, filename, caption) {
 
 // MODO SUPERVISADO: mientras esté activo, el bot NO escribe a clientes; reenvía a Christian lo que habría dicho
 const MODO_SUPERVISADO = process.env.MODO_SUPERVISADO !== 'no';
+// Respuestas a mensajes de clientes en automático aunque el resto (seguimientos, plantillas, recordatorios) siga supervisado. RESPUESTAS_AUTO=no para volver a aprobar todo.
+const RESPUESTAS_AUTO = process.env.RESPUESTAS_AUTO !== 'no';
 const retenidos = new Map(); // tel -> [textos que el bot habría enviado]
 let ultimoAdminTs = 0;        // última vez que Christian escribió al 972 (abre la ventana de 24 h)
 const avisosPendientesAdmin = []; // avisos que no pudieron entregarse por la ventana cerrada
@@ -1040,14 +1048,21 @@ async function procesarMensaje(msg, contacto) {
     return;
   }
 
-  if (out.respuesta) out.respuesta = unaPregunta(out.respuesta);
+  if (out.respuesta) out.respuesta = deTutear(unaPregunta(out.respuesta));
   // Modo supervisado: las consultas de INFORMES se responden solas (aprobado por Christian el 06-nov); lo demás espera su aprobación
   const RX_INFORMES = /(informaci[oó]n|informes?\b|\binfo\b|detalles?|m[aá]s datos|precio|costo|cu[aá]nto (cuesta|sale|es|vale)|temario|m[oó]dulos|contenido del curso|horarios?|fechas?|cu[aá]ndo (empieza|inicia)|duraci[oó]n|brochure|folleto|pdf|ubicaci[oó]n|d[oó]nde (quedan|est[aá]n)|modalidad|certificad|requisit|qu[eé] (servicios|hacen|ofrecen)|curso|capacitaci[oó]n)/i;
   const primerContacto = (s.historial || []).filter(m => m.role === 'assistant').length === 0;
   const respondeOfertaBrochure = /brochure/i.test([...(s.historial || [])].reverse().find(m => m.role === 'assistant')?.content || '') && /^(s[ií]|ok|claro|por favor|dale|ya|bueno|env[ií]e|m[aá]nde)/i.test(texto);
-  const autoInformes = MODO_SUPERVISADO && !msg._imagen && !out.consultar_admin && (RX_INFORMES.test(texto) || primerContacto || respondeOfertaBrochure);
-  if (autoInformes) { aprobados.add(tel); console.log(JSON.stringify({ evento: 'auto_informes', tel })); }
   reforzarSalida(s, out, texto);
+  // RESPUESTAS_AUTO (aprobado por Christian el 30-nov): responde solo Academy y Servicios; si la IA no está segura, manda un acuse y te consulta con el borrador
+  if (MODO_SUPERVISADO && RESPUESTAS_AUTO && out.respuesta && out.confianza === 'baja') {
+    out.borrador = out.borrador || out.respuesta;
+    out.consultar_admin = true;
+    out.pregunta_admin = out.pregunta_admin || '🤔 No estoy seguro de esta respuesta. ¿La envío o qué le digo?';
+    out.respuesta = 'Permítame un momento, por favor, y le confirmo.';
+  }
+  const autoInformes = MODO_SUPERVISADO && (RESPUESTAS_AUTO ? true : (!msg._imagen && !out.consultar_admin && (RX_INFORMES.test(texto) || primerContacto || respondeOfertaBrochure)));
+  if (autoInformes) { aprobados.add(tel); console.log(JSON.stringify({ evento: RESPUESTAS_AUTO ? 'auto_respuesta' : 'auto_informes', tel, confianza: out.confianza })); }
   try {
   if (out.respuesta) await enviarYRegistrar(s, out.respuesta);
   else if (out.intencion === 'error_formato' || out.intencion === 'error_ia') await enviarYRegistrar(s, 'Permítame un momento, por favor, y le confirmo.');
@@ -1383,13 +1398,14 @@ async function simular(req, res, casoForzado) {
       const img = c.imagen && ti === c.imagenEn ? c.imagen : null;
       const out = await consultarClaude(s, img);
       reforzarSalida(s, out, t);
+      if (RESPUESTAS_AUTO && out.respuesta && out.confianza === 'baja') { out.consultar_admin = true; out.pregunta_admin = (out.pregunta_admin || '🤔') + ' | borrador: ' + out.respuesta.slice(0, 200); out.respuesta = 'Permítame un momento, por favor, y le confirmo.'; }
       if (img) s.historial[s.historial.length - 1] = { role: 'user', content: `[Foto del cliente] Se ve: ${out.descripcion_foto || ''}` };
       if (out.linea && ['servicios', 'academy'].includes(out.linea)) s.linea = out.linea;
-      const resp0 = formatearParaCliente(unaPregunta(out.respuesta || ''));
+      const resp0 = formatearParaCliente(deTutear(unaPregunta(out.respuesta || '')));
       const resp = esSeguroParaCliente(resp0) ? resp0 : (resp0 ? '🛡️BLOQUEADO: ' + resp0.slice(0, 200) : '(sin respuesta: acuse «Permítame un momento…» + consulta a Christian)');
       s.historial.push({ role: 'assistant', content: resp });
       if (out.enviar_brochure) s.historial.push({ role: 'assistant', content: '[Documento: brochure PDF]' });
-      pasos.push({ cliente: t, bot: resp, linea: out.linea, etapa: out.etapa, enviar_brochure: !!out.enviar_brochure, enviar_temario: !!out.enviar_temario, consultar_admin: !!out.consultar_admin, pregunta_admin: out.pregunta_admin || '', encuesta: [out.encuesta_horario, out.encuesta_mes].filter(Boolean).join(' / '), descripcion_foto: out.descripcion_foto || '' });
+      pasos.push({ cliente: t, bot: resp, confianza: out.confianza, linea: out.linea, etapa: out.etapa, enviar_brochure: !!out.enviar_brochure, enviar_temario: !!out.enviar_temario, consultar_admin: !!out.consultar_admin, pregunta_admin: out.pregunta_admin || '', encuesta: [out.encuesta_horario, out.encuesta_mes].filter(Boolean).join(' / '), descripcion_foto: out.descripcion_foto || '' });
     }
     res.json({ caso, pasos });
   } catch (e) { res.json({ error: e.response?.data?.error?.message || e.message, pasos }); }
