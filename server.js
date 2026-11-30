@@ -1383,6 +1383,19 @@ async function simular(req, res, casoForzado) {
 app.get('/salud/ia', async (_req, res) => { const r = await saldoIA(); res.json({ ok: r.ok, saldo_bajo: r.ok ? r.saldo < SALDO_MINIMO : null, error: r.error || null }); });
 app.get('/salud/correo', async (_req, res) => { const r = await correo.probar(); res.json({ activo: correo.activo, ...r }); });
 
+// Lectura de solo consulta para revisar chats sin iniciar sesion (clave en .env local; aqui solo su hash).
+const LECTURA_HASH = '000d0e820d10bdb3552dcb3c58b4ee89afd2a8d0e44a2ef63ec25b8fc3a1601f';
+const lecturaOk = req => typeof req.query.key === 'string' && crypto.createHash('sha256').update(req.query.key).digest('hex') === LECTURA_HASH;
+app.get('/lectura/chats', async (req, res) => { if (!lecturaOk(req)) return res.sendStatus(403); res.json(await db.listarChats()); });
+app.get('/lectura/mensajes', async (req, res) => {
+  if (!lecturaOk(req)) return res.sendStatus(403);
+  const horas = Math.min(720, Number(req.query.horas) || 24);
+  const tel = String(req.query.tel || '').replace(/\D/g, '');
+  if (tel) return res.json(await db.cargarMensajes(tel, Math.min(200, Number(req.query.n) || 60)));
+  res.json(await db.mensajesDesde(new Date(Date.now() - horas * 36e5).toISOString()));
+});
+app.get('/lectura/consultas', async (req, res) => { if (!lecturaOk(req)) return res.sendStatus(403); res.json(await db.consultasAbiertas()); });
+
 require('./bandeja')(app, { db, sesiones, obtenerSesion, guardarSesion, responderManual, INBOX_KEY, PAUSA_HORAS });
 
 function cronAutorizado(req) { return CRON_SECRET && req.query.key === CRON_SECRET; }
