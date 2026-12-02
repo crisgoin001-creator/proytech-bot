@@ -9,6 +9,44 @@ const api = activo ? axios.create({
   headers: Object.assign({ apikey: KEY, 'Content-Type': 'application/json' }, KEY && KEY.startsWith('eyJ') ? { Authorization: `Bearer ${KEY}` } : {})
 }) : null;
 
+// Almacenamiento de adjuntos de clientes (PDF, fotos, Word, Excel…) en Supabase Storage, bucket privado "adjuntos"
+const storage = activo ? axios.create({
+  baseURL: URL.replace(/\/$/, '') + '/storage/v1',
+  timeout: 30000, maxBodyLength: 30 * 1024 * 1024, maxContentLength: 30 * 1024 * 1024,
+  headers: Object.assign({ apikey: KEY }, KEY && KEY.startsWith('eyJ') ? { Authorization: `Bearer ${KEY}` } : {})
+}) : null;
+let bucketListo = false;
+let ultimoErrorStorage = null;
+async function asegurarBucket() {
+  if (bucketListo || !storage) return;
+  try { await storage.post('/bucket', { id: 'adjuntos', name: 'adjuntos', public: false }); bucketListo = true; }
+  catch (e) { const m = JSON.stringify(e.response?.data || e.message); if (/exist|duplicate|409/i.test(m)) bucketListo = true; else { ultimoErrorStorage = m; console.error('Bucket adjuntos:', m); } }
+}
+const encPath = p => p.split('/').map(encodeURIComponent).join('/');
+async function subirAdjunto(ruta, buf, mime) {
+  if (!storage) return false;
+  await asegurarBucket();
+  try { await storage.post(`/object/adjuntos/${encPath(ruta)}`, buf, { headers: { 'Content-Type': mime || 'application/octet-stream', 'x-upsert': 'true' } }); return true; }
+  catch (e) { console.error('Subir adjunto:', JSON.stringify(e.response?.data || e.message).slice(0, 300)); return false; }
+}
+async function listarAdjuntos(dias = 3) {
+  if (!storage) return [];
+  await asegurarBucket();
+  const out = [];
+  for (let d = 0; d < dias; d++) {
+    const dia = new Date(Date.now() - d * 864e5).toLocaleDateString('en-CA', { timeZone: 'America/Lima' });
+    try {
+      const r = await storage.post('/object/list/adjuntos', { prefix: dia + '/', limit: 1000, sortBy: { column: 'name', order: 'asc' } });
+      for (const o of r.data || []) if (o.id) out.push({ ruta: `${dia}/${o.name}`, bytes: o.metadata?.size || null, mime: o.metadata?.mimetype || null, creado: o.created_at });
+    } catch (e) { console.error('Listar adjuntos:', JSON.stringify(e.response?.data || e.message).slice(0, 200)); }
+  }
+  return out;
+}
+async function bajarAdjunto(ruta) {
+  const r = await storage.get(`/object/adjuntos/${encPath(ruta)}`, { responseType: 'arraybuffer' });
+  return { buf: Buffer.from(r.data), mime: r.headers['content-type'] };
+}
+
 async function q(fn, def = null) {
   if (!activo) return def;
   try { return await fn(); } catch (e) { console.error('DB error:', JSON.stringify(e.response?.data || e.message)); return def; }
@@ -16,7 +54,7 @@ async function q(fn, def = null) {
 const iso = ms => (ms ? new Date(ms).toISOString() : null);
 
 module.exports = {
-  activo,
+  activo, subirAdjunto, listarAdjuntos, bajarAdjunto, estadoStorage: () => ({ bucketListo, ultimoErrorStorage }),
   cargarLead: tel => q(async () => (await api.get('/leads', { params: { tel: `eq.${tel}`, select: '*' } })).data[0] || null),
   guardarLead: s => q(() => api.post('/leads', {
     tel: s.tel, nombre: s.nombre, linea: s.linea, origen: s.origen, etapa: s.etapa, resumen: s.resumen || null,

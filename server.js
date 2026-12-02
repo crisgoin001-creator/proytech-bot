@@ -882,6 +882,25 @@ async function responderPendiente(tel, ordenChristian = false) {
   return ok ? `✅ Respondí a ${s.nombre || tel}:\n"${resp.slice(0, 400)}"` : `⚠️ No se pudo enviar a ${tel}.`;
 }
 
+// Guarda el archivo original del cliente en Storage: AAAA-MM-DD/<tel>__<HHMMSS>__<nombre>
+async function guardarAdjunto(tel, nombre, buf, mime) {
+  if (!db.activo || !buf) return null;
+  const ahora = new Date();
+  const dia = ahora.toLocaleDateString('en-CA', { timeZone: 'America/Lima' });
+  const hora = ahora.toLocaleTimeString('en-GB', { timeZone: 'America/Lima', hour12: false }).replace(/:/g, '');
+  const limpio = String(nombre || 'archivo').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9._-]+/g, '_').slice(-120);
+  const ruta = `${dia}/${tel}__${hora}__${limpio}`;
+  const ok = await db.subirAdjunto(ruta, buf, mime);
+  if (ok) console.log(JSON.stringify({ evento: 'adjunto_guardado', tel, ruta, bytes: buf.length }));
+  return ok ? ruta : null;
+}
+async function descargarMediaWA(mediaId, maxBytes = 25 * 1024 * 1024) {
+  const meta = (await axios.get(`${GRAPH}/${mediaId}`, { timeout: 15000, headers: { Authorization: `Bearer ${WHATSAPP_TOKEN}` } })).data;
+  if (!meta?.url || meta.file_size > maxBytes) return null;
+  const bin = await axios.get(meta.url, { responseType: 'arraybuffer', timeout: 60000, headers: { Authorization: `Bearer ${WHATSAPP_TOKEN}` } });
+  return { buf: Buffer.from(bin.data), mime: meta.mime_type || 'application/octet-stream' };
+}
+
 // Descarga un PDF de WhatsApp y extrae su texto (máx. 10 MB, 20 páginas, ~15 000 caracteres)
 const pdfParse = require('pdf-parse/lib/pdf-parse.js');
 async function leerPdfBuffer(buf, nombre) {
@@ -950,12 +969,17 @@ async function procesarMensaje(msg, contacto) {
       : msg.type === 'button' ? msg.button?.text : null; // botones de respuesta rápida de plantillas
     if (!t && msg.type === 'image' && msg.image?.id && tel !== ADMIN_PHONE) {
       try { msg._imagen = await descargarImagenWA(msg.image.id); } catch (e) { console.error('Descarga de imagen:', e.response?.status || e.message); }
+      if (msg._imagen) { const [cab, b64] = msg._imagen.split(','); const ext = (cab.match(/image\/(\w+)/) || [, 'jpg'])[1]; guardarAdjunto(tel, `foto.${ext}`, Buffer.from(b64, 'base64'), cab.slice(5, cab.indexOf(';'))).catch(() => {}); }
       if (msg._imagen) msg.text = { body: (msg.image.caption || '').trim() || '[Foto]' };
     }
     const esPdf = msg.type === 'document' && msg.document?.id && (/pdf/i.test(msg.document.mime_type || '') || /\.pdf$/i.test(msg.document.filename || ''));
     if (!t && esPdf && tel !== ADMIN_PHONE) {
       const nombre = msg.document.filename || 'documento.pdf';
-      try { msg._pdf = await descargarPdfWA(msg.document.id, nombre); } catch (e) { console.error('Descarga de PDF:', e.response?.status || e.message); }
+      try {
+        const m = await descargarMediaWA(msg.document.id);
+        if (m) { await guardarAdjunto(tel, nombre, m.buf, m.mime); msg._pdf = m.buf.length <= 10 * 1024 * 1024 ? await leerPdfBuffer(m.buf, nombre) : { nombre, ilegible: true, grande: true }; }
+        else msg._pdf = { nombre, ilegible: true, grande: true };
+      } catch (e) { console.error('Descarga de PDF:', e.response?.status || e.message); }
       if (msg._pdf && !msg._pdf.ilegible) msg.text = { body: (msg.document.caption || '').trim() || `[PDF: ${nombre}]` };
       else {
         await enviarWhatsApp(tel, 'Gracias, recibimos su documento. Uno de nuestros ingenieros lo revisa y le respondemos por aquí. Si es urgente, ¿me cuenta en un mensaje qué necesita?');
@@ -963,6 +987,14 @@ async function procesarMensaje(msg, contacto) {
         console.log(JSON.stringify({ evento: 'pdf_ilegible', tel, nombre }));
         return;
       }
+    }
+    if (!t && !esPdf && msg.type === 'document' && msg.document?.id && tel !== ADMIN_PHONE) {
+      const nombre = msg.document.filename || 'archivo';
+      let ruta = null;
+      try { const m = await descargarMediaWA(msg.document.id); if (m) ruta = await guardarAdjunto(tel, nombre, m.buf, m.mime); } catch (e) { console.error('Descarga de documento:', e.response?.status || e.message); }
+      const etiqueta = `[Archivo del cliente: "${nombre}"]${ruta ? ' (guardado)' : ''}`;
+      s.historial.push({ role: 'user', content: etiqueta }); await db.guardarMensaje(tel, 'user', etiqueta);
+      await enviarWhatsApp(ADMIN_PHONE, `📎 Archivo de ${s.nombre || '+' + tel}: ${nombre}${ruta ? ' (guardado para la cotización)' : ' (no se pudo guardar)'}`);
     }
     if (!t && (msg._imagen || msg._pdf)) { /* foto o PDF: sigue el flujo normal con el adjunto */ }
     else if (!t) {
@@ -1497,6 +1529,13 @@ app.get('/lectura/mensajes', async (req, res) => {
   const tel = String(req.query.tel || '').replace(/\D/g, '');
   if (tel) return res.json(await db.cargarMensajes(tel, Math.min(200, Number(req.query.n) || 60)));
   res.json(await db.mensajesDesde(new Date(Date.now() - horas * 36e5).toISOString()));
+});
+app.get('/lectura/adjuntos', async (req, res) => { if (!lecturaOk(req)) return res.sendStatus(403); const lista = await db.listarAdjuntos(Math.min(30, Number(req.query.dias) || 3)); res.json({ storage: db.estadoStorage(), adjuntos: lista }); });
+app.get('/lectura/adjunto', async (req, res) => {
+  if (!lecturaOk(req)) return res.sendStatus(403);
+  const ruta = String(req.query.ruta || '');
+  if (!/^\d{4}-\d{2}-\d{2}\/[A-Za-z0-9._-]+$/.test(ruta)) return res.sendStatus(400);
+  try { const f = await db.bajarAdjunto(ruta); res.type(f.mime || 'application/octet-stream').send(f.buf); } catch (e) { res.status(404).json({ error: e.response?.status || e.message }); }
 });
 app.get('/lectura/consultas', async (req, res) => { if (!lecturaOk(req)) return res.sendStatus(403); res.json(await db.consultasAbiertas()); });
 
