@@ -412,7 +412,7 @@ async function consultarClaude(s, imagen = null, pdf = null) {
     { type: 'text', text: `${ultimo}\n[El cliente envió esta FOTO. Analízala según la sección FOTOS.]` },
     { type: 'image_url', image_url: { url: imagen } }] }];
   else if (pdf?.texto) hist = [...s.historial.slice(0, -1), { role: 'user', content:
-    `${ultimo}\n[El cliente envió el PDF "${pdf.nombre}" (${pdf.paginas} pág.). Texto extraído${pdf.recortado ? ' (recortado, solo el inicio)' : ''}:]\n${pdf.texto}\n[Fin del PDF. Analízalo según la sección DOCUMENTOS PDF.]` }];
+    `${ultimo}\n[El cliente envió el ${pdf.tipo || 'PDF'} "${pdf.nombre}"${pdf.paginas ? ' (' + pdf.paginas + (pdf.tipo === 'Excel' ? ' hojas' : ' pág.') + ')' : ''}. Contenido extraído${pdf.recortado ? ' (recortado, solo el inicio)' : ''}:]\n${pdf.texto}\n[Fin del documento. Analízalo según la sección DOCUMENTOS PDF (aplica igual a Excel y Word).]` }];
   else if (pdf?.dataUrl) hist = [...s.historial.slice(0, -1), { role: 'user', content: [
     { type: 'text', text: `${ultimo}\n[El cliente envió el PDF "${pdf.nombre}" (escaneado, sin texto). Analízalo según la sección DOCUMENTOS PDF.]` },
     { type: 'file', file: { filename: pdf.nombre, file_data: pdf.dataUrl } }] }];
@@ -901,6 +901,29 @@ async function descargarMediaWA(mediaId, maxBytes = 25 * 1024 * 1024) {
   return { buf: Buffer.from(bin.data), mime: meta.mime_type || 'application/octet-stream' };
 }
 
+// Excel y Word: se convierten a texto para que la IA los lea
+const XLSX = require('xlsx');
+const mammoth = require('mammoth');
+function leerExcelBuffer(buf, nombre) {
+  try {
+    const wb = XLSX.read(buf, { type: 'buffer' });
+    let texto = '';
+    for (const h of wb.SheetNames.slice(0, 10)) {
+      const csv = XLSX.utils.sheet_to_csv(wb.Sheets[h], { blankrows: false }).split('\n').filter(l => l.replace(/[,;\s]/g, '')).slice(0, 400).join('\n');
+      if (csv) texto += `\n--- Hoja: ${h} ---\n${csv}`;
+    }
+    texto = texto.trim();
+    return texto ? { tipo: 'Excel', nombre, paginas: wb.SheetNames.length, texto: texto.slice(0, 15000), recortado: texto.length > 15000 } : { tipo: 'Excel', nombre, ilegible: true };
+  } catch (e) { console.error('xlsx:', e.message); return { tipo: 'Excel', nombre, ilegible: true }; }
+}
+async function leerWordBuffer(buf, nombre) {
+  try {
+    const r = await mammoth.extractRawText({ buffer: buf });
+    const texto = (r.value || '').replace(/\n{3,}/g, '\n\n').trim();
+    return texto ? { tipo: 'Word', nombre, paginas: 0, texto: texto.slice(0, 15000), recortado: texto.length > 15000 } : { tipo: 'Word', nombre, ilegible: true };
+  } catch (e) { console.error('docx:', e.message); return { tipo: 'Word', nombre, ilegible: true }; }
+}
+
 // Descarga un PDF de WhatsApp y extrae su texto (máx. 10 MB, 20 páginas, ~15 000 caracteres)
 const pdfParse = require('pdf-parse/lib/pdf-parse.js');
 async function leerPdfBuffer(buf, nombre) {
@@ -988,7 +1011,23 @@ async function procesarMensaje(msg, contacto) {
         return;
       }
     }
-    if (!t && !esPdf && msg.type === 'document' && msg.document?.id && tel !== ADMIN_PHONE) {
+    const fn = msg.document?.filename || '';
+    const esExcel = msg.type === 'document' && !!msg.document?.id && (/spreadsheet|ms-excel|csv/i.test(msg.document.mime_type || '') || /\.(xlsx|xlsm|xls|csv)$/i.test(fn));
+    const esWord = msg.type === 'document' && !!msg.document?.id && (/wordprocessingml/i.test(msg.document.mime_type || '') || /\.docx$/i.test(fn));
+    if (!t && (esExcel || esWord) && tel !== ADMIN_PHONE) {
+      const nombre = fn || (esExcel ? 'archivo.xlsx' : 'documento.docx');
+      try {
+        const m = await descargarMediaWA(msg.document.id);
+        if (m) { await guardarAdjunto(tel, nombre, m.buf, m.mime); msg._pdf = esExcel ? leerExcelBuffer(m.buf, nombre) : await leerWordBuffer(m.buf, nombre); }
+      } catch (e) { console.error('Descarga de Excel/Word:', e.response?.status || e.message); }
+      if (msg._pdf && !msg._pdf.ilegible) msg.text = { body: (msg.document.caption || '').trim() || `[${msg._pdf.tipo}: ${nombre}]` };
+      else {
+        await enviarWhatsApp(tel, 'Gracias, recibimos su archivo. Uno de nuestros ingenieros lo revisa y le respondemos por aquí. Si es urgente, ¿me cuenta en un mensaje qué necesita?');
+        await enviarWhatsApp(ADMIN_PHONE, `📎 Archivo de +${tel} (${nombre}) que no pude leer. Revísalo en el chat.`);
+        return;
+      }
+    }
+    if (!t && !esPdf && !esExcel && !esWord && msg.type === 'document' && msg.document?.id && tel !== ADMIN_PHONE) {
       const nombre = msg.document.filename || 'archivo';
       let ruta = null;
       try { const m = await descargarMediaWA(msg.document.id); if (m) ruta = await guardarAdjunto(tel, nombre, m.buf, m.mime); } catch (e) { console.error('Descarga de documento:', e.response?.status || e.message); }
@@ -1101,11 +1140,11 @@ async function procesarMensaje(msg, contacto) {
     }
     if (msg._pdf) {
       const res = (out.descripcion_foto || '').trim();
-      const etiqueta = `[PDF del cliente: "${msg._pdf.nombre}"${msg._pdf.paginas ? ', ' + msg._pdf.paginas + ' pág.' : ''}]${texto && !/^\[PDF/.test(texto) ? ' Mensaje: "' + texto + '".' : ''}${res ? ' Resumen: ' + res : ''}`;
+      const etiqueta = `[${msg._pdf.tipo || 'PDF'} del cliente: "${msg._pdf.nombre}"${msg._pdf.paginas ? ', ' + msg._pdf.paginas + ' pág.' : ''}]${texto && !/^\[(PDF|Excel|Word)/.test(texto) ? ' Mensaje: "' + texto + '".' : ''}${res ? ' Resumen: ' + res : ''}`;
       s.historial[s.historial.length - 1] = { role: 'user', content: etiqueta };
       await db.guardarMensaje(tel, 'user', etiqueta);
       console.log(JSON.stringify({ evento: 'pdf_analizado', tel, nombre: msg._pdf.nombre, paginas: msg._pdf.paginas, chars: (msg._pdf.texto || '').length }));
-      await enviarWhatsApp(ADMIN_PHONE, `📄 PDF de ${s.nombre || '+' + tel} (${msg._pdf.nombre}${msg._pdf.paginas ? ', ' + msg._pdf.paginas + ' pág.' : ''}):\n${res ? res.slice(0, 700) : '(sin resumen)'}`);
+      await enviarWhatsApp(ADMIN_PHONE, `📄 ${msg._pdf.tipo || 'PDF'} de ${s.nombre || '+' + tel} (${msg._pdf.nombre}${msg._pdf.paginas ? ', ' + msg._pdf.paginas + ' pág.' : ''}):\n${res ? res.slice(0, 700) : '(sin resumen)'}`);
     }
     if (msg._imagen) {
       // el historial guarda la descripción de la foto (texto), no la imagen
@@ -1480,7 +1519,7 @@ app.post('/salud/simular', async (req, res) => {
   }
   let pdf = null;
   if (req.body.pdf_url) {
-    try { const b = await axios.get(String(req.body.pdf_url), { responseType: 'arraybuffer', timeout: 30000 }); pdf = await leerPdfBuffer(Buffer.from(b.data), String(req.body.pdf_url).split('/').pop().split('?')[0] || 'documento.pdf'); }
+    try { const b = await axios.get(String(req.body.pdf_url), { responseType: 'arraybuffer', timeout: 30000 }); const nom = String(req.body.pdf_url).split('/').pop().split('?')[0] || 'documento.pdf'; const bb = Buffer.from(b.data); pdf = /\.(xlsx|xls|csv)$/i.test(nom) ? leerExcelBuffer(bb, nom) : /\.docx$/i.test(nom) ? await leerWordBuffer(bb, nom) : await leerPdfBuffer(bb, nom); }
     catch (e) { return res.status(400).json({ error: 'no pude descargar el PDF: ' + (e.response?.status || e.message) }); }
   }
   CASOS_SIM.libre = { origen: req.body.origen || 'directo', turnos, imagen, imagenEn: Number.isInteger(req.body.imagen_en) ? req.body.imagen_en : turnos.length - 1, pdf, pdfEn: Number.isInteger(req.body.pdf_en) ? req.body.pdf_en : turnos.length - 1 };
