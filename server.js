@@ -207,6 +207,13 @@ FOTOS (cuando el cliente envía una imagen)
 - Nunca inventes datos que no se vean claramente en la foto. Llena "descripcion_foto" con lo que viste.
 - Si comparas con el curso o con lo que usamos, hazlo con precisión: el curso usa PLC S7-1200 CPU 1212C, TIA Portal V20 y HMI KTP700. No digas "es exactamente el que usamos" si el modelo es distinto (por ejemplo, 1214C es de la misma familia S7-1200, compatible con lo que se aprende). Si no se lee el modelo con claridad, no lo afirmes.
 
+DOCUMENTOS PDF (cuando el cliente envía un PDF; recibes su texto extraído o el archivo)
+- Léelo completo y responde EN FUNCIÓN de lo que dice, conectado con la conversación. Menciona 1–2 datos concretos del documento (qué pide, equipos, potencias, cantidades, ubicación) para que el cliente note que lo revisamos.
+- Si es un requerimiento técnico, términos de referencia, especificación, lista de materiales o pedido de cotización: agradece, resume en 1 línea lo que entendiste, pide SOLO el dato más importante que falte (o ninguno) y marca consultar_admin=true con un resumen claro en pregunta_admin ("📄 Requerimiento: …"). Nunca des precios ni plazos.
+- Si es un CV, una factura, un comprobante de pago o algo administrativo, sigue las reglas de cada caso (CV → contacto@; pago → no lo confirmes, consultar_admin=true).
+- Si el texto llega vacío o ilegible, dilo con amabilidad y pide que lo reenvíe o que cuente en un mensaje qué necesita.
+- Nunca inventes datos que no estén en el documento. Llena "descripcion_foto" con un resumen del documento en máximo 4 líneas: tipo de documento, empresa, qué pide, equipos/cantidades clave, ubicación y plazos si aparecen.
+
 ESTILO OBLIGATORIO
 - Escribes como la asistente comercial de ProyTech Automatización: profesional, cordial y directa. Trato de "usted" salvo que el cliente tutee.
 - Máximo 3 o 4 líneas. Frases cortas y palabras sencillas, como un vendedor amable por WhatsApp: una idea por mensaje y siempre una pregunta que lleve al siguiente paso (clase demo, separar o cotizar). Termina SIEMPRE con UNA pregunta corta que avance (la única excepción es cuando dices que le confirmas algo en un momento). Usa confianza="baja" cuando la respuesta dependa de algo que no está en el CONOCIMIENTO (marca, certificación, especificación técnica, plazo, política): en ese caso el sistema manda un acuse y consulta a Christian. Trata SIEMPRE de usted (nunca "te", "tu", "buscas", "puedes") salvo que el cliente tutee primero. No afirmes cosas que no están en el CONOCIMIENTO (ej. "no lo consigue en otro lado"). Si el cliente dice que no entendió, explícalo de nuevo MÁS SIMPLE y con un ejemplo concreto, sin repetir la misma frase. Excepción: si pide el temario, entrégalo en viñetas.
@@ -397,11 +404,18 @@ async function llamarModeloUnaVez(system, mensajes, maxTokens, modelos = null) {
   return r.data.choices?.[0]?.message?.content || '';
 }
 
-async function consultarClaude(s, imagen = null) {
-  // Con foto: el último mensaje del cliente se envía al modelo como texto + imagen (el historial guarda solo texto)
-  const hist = imagen ? [...s.historial.slice(0, -1), { role: 'user', content: [
-    { type: 'text', text: `${s.historial[s.historial.length - 1]?.content || ''}\n[El cliente envió esta FOTO. Analízala según la sección FOTOS.]` },
-    { type: 'image_url', image_url: { url: imagen } }] }] : s.historial;
+async function consultarClaude(s, imagen = null, pdf = null) {
+  // Con foto o PDF: el último mensaje del cliente se envía al modelo con el adjunto (el historial guarda solo texto)
+  const ultimo = s.historial[s.historial.length - 1]?.content || '';
+  let hist = s.historial;
+  if (imagen) hist = [...s.historial.slice(0, -1), { role: 'user', content: [
+    { type: 'text', text: `${ultimo}\n[El cliente envió esta FOTO. Analízala según la sección FOTOS.]` },
+    { type: 'image_url', image_url: { url: imagen } }] }];
+  else if (pdf?.texto) hist = [...s.historial.slice(0, -1), { role: 'user', content:
+    `${ultimo}\n[El cliente envió el PDF "${pdf.nombre}" (${pdf.paginas} pág.). Texto extraído${pdf.recortado ? ' (recortado, solo el inicio)' : ''}:]\n${pdf.texto}\n[Fin del PDF. Analízalo según la sección DOCUMENTOS PDF.]` }];
+  else if (pdf?.dataUrl) hist = [...s.historial.slice(0, -1), { role: 'user', content: [
+    { type: 'text', text: `${ultimo}\n[El cliente envió el PDF "${pdf.nombre}" (escaneado, sin texto). Analízalo según la sección DOCUMENTOS PDF.]` },
+    { type: 'file', file: { filename: pdf.nombre, file_data: pdf.dataUrl } }] }];
   for (let intento = 1; intento <= 2; intento++) {
     const extra = intento === 2 ? [{ role: 'user', content: '[Instrucción interna] Tu salida anterior no fue un JSON válido. Devuelve SOLO el JSON, breve (pregunta_admin y borrador de máximo 2 frases), empezando por "respuesta".' }] : [];
     const crudo = '{' + await llamarModelo(construirPrompt(s), [...hist, ...extra, { role: 'assistant', content: '{' }], 1200);
@@ -868,6 +882,28 @@ async function responderPendiente(tel, ordenChristian = false) {
   return ok ? `✅ Respondí a ${s.nombre || tel}:\n"${resp.slice(0, 400)}"` : `⚠️ No se pudo enviar a ${tel}.`;
 }
 
+// Descarga un PDF de WhatsApp y extrae su texto (máx. 10 MB, 20 páginas, ~15 000 caracteres)
+const pdfParse = require('pdf-parse/lib/pdf-parse.js');
+async function leerPdfBuffer(buf, nombre) {
+  let texto = '', paginas = 0;
+  // pdf-parse a veces falla en el primer intento con ciertos PDF (inicialización de pdf.js): se reintenta una vez
+  for (let i = 0; i < 2 && !texto; i++) {
+    try { const r = await pdfParse(Buffer.from(buf), { max: 20 }); texto = (r.text || '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim(); paginas = r.numpages || 0; }
+    catch (e) { console.error('pdf-parse intento', i + 1, ':', e.message); }
+  }
+  const recortado = texto.length > 15000;
+  if (texto.length >= 150) return { nombre, paginas, texto: texto.slice(0, 15000), recortado };
+  // escaneado (sin texto): se envía el archivo al modelo si pesa poco
+  if (buf.length <= 4 * 1024 * 1024) return { nombre, paginas, texto: '', dataUrl: `data:application/pdf;base64,${buf.toString('base64')}` };
+  return { nombre, paginas, texto: '', ilegible: true };
+}
+async function descargarPdfWA(mediaId, nombre) {
+  const meta = (await axios.get(`${GRAPH}/${mediaId}`, { timeout: 15000, headers: { Authorization: `Bearer ${WHATSAPP_TOKEN}` } })).data;
+  if (!meta?.url || meta.file_size > 10 * 1024 * 1024) return { nombre, ilegible: true, grande: true };
+  const bin = await axios.get(meta.url, { responseType: 'arraybuffer', timeout: 30000, headers: { Authorization: `Bearer ${WHATSAPP_TOKEN}` } });
+  return leerPdfBuffer(Buffer.from(bin.data), nombre);
+}
+
 // Descarga una imagen de WhatsApp y la devuelve como data URL (máx. 5 MB)
 async function descargarImagenWA(mediaId) {
   const meta = (await axios.get(`${GRAPH}/${mediaId}`, { timeout: 15000, headers: { Authorization: `Bearer ${WHATSAPP_TOKEN}` } })).data;
@@ -916,7 +952,19 @@ async function procesarMensaje(msg, contacto) {
       try { msg._imagen = await descargarImagenWA(msg.image.id); } catch (e) { console.error('Descarga de imagen:', e.response?.status || e.message); }
       if (msg._imagen) msg.text = { body: (msg.image.caption || '').trim() || '[Foto]' };
     }
-    if (!t && msg._imagen) { /* foto: sigue el flujo normal con la imagen */ }
+    const esPdf = msg.type === 'document' && msg.document?.id && (/pdf/i.test(msg.document.mime_type || '') || /\.pdf$/i.test(msg.document.filename || ''));
+    if (!t && esPdf && tel !== ADMIN_PHONE) {
+      const nombre = msg.document.filename || 'documento.pdf';
+      try { msg._pdf = await descargarPdfWA(msg.document.id, nombre); } catch (e) { console.error('Descarga de PDF:', e.response?.status || e.message); }
+      if (msg._pdf && !msg._pdf.ilegible) msg.text = { body: (msg.document.caption || '').trim() || `[PDF: ${nombre}]` };
+      else {
+        await enviarWhatsApp(tel, 'Gracias, recibimos su documento. Uno de nuestros ingenieros lo revisa y le respondemos por aquí. Si es urgente, ¿me cuenta en un mensaje qué necesita?');
+        await enviarWhatsApp(ADMIN_PHONE, `📄 PDF de +${tel} (${nombre}) que no pude leer${msg._pdf?.grande ? ' (pesa más de 10 MB)' : ''}. Revísalo en el chat.`);
+        console.log(JSON.stringify({ evento: 'pdf_ilegible', tel, nombre }));
+        return;
+      }
+    }
+    if (!t && (msg._imagen || msg._pdf)) { /* foto o PDF: sigue el flujo normal con el adjunto */ }
     else if (!t) {
       await enviarWhatsApp(tel, 'Gracias, recibimos su archivo. Para atenderle mejor, ¿podría indicarnos en un mensaje de texto qué necesita?');
       console.log(JSON.stringify({ evento: 'no_texto', tel, tipo: msg.type }));
@@ -989,7 +1037,7 @@ async function procesarMensaje(msg, contacto) {
   if (s.nueva) await guardarSesion(s);
   s.historial.push({ role: 'user', content: texto });
   if (s.historial.length > MAX_HISTORIAL) s.historial = s.historial.slice(-MAX_HISTORIAL);
-  if (!msg._imagen) await db.guardarMensaje(tel, 'user', texto);
+  if (!msg._imagen && !msg._pdf) await db.guardarMensaje(tel, 'user', texto);
 
   if (s.pausadoHasta && Date.now() < s.pausadoHasta) {
     await guardarSesion(s);
@@ -1007,7 +1055,26 @@ async function procesarMensaje(msg, contacto) {
 
   let out;
   try {
-    out = await consultarClaude(s, msg._imagen || null);
+    try { out = await consultarClaude(s, msg._imagen || null, msg._pdf || null); }
+    catch (e) {
+      if (!msg._pdf?.dataUrl) throw e;
+      // PDF escaneado que la IA no pudo procesar (p. ej. saldo mínimo para archivos): acuse al cliente y aviso a Christian
+      console.error('PDF escaneado no procesado:', JSON.stringify(e.response?.data || e.message).slice(0, 300));
+      await enviarWhatsApp(tel, 'Gracias, recibimos su documento. Uno de nuestros ingenieros lo revisa y le respondemos por aquí. Si es urgente, ¿me cuenta en un mensaje qué necesita?');
+      await enviarWhatsApp(ADMIN_PHONE, `📄 PDF escaneado de ${s.nombre || '+' + tel} (${msg._pdf.nombre}) que no pude leer. Revísalo en el chat.`);
+      s.historial[s.historial.length - 1] = { role: 'user', content: `[PDF del cliente: "${msg._pdf.nombre}"] (escaneado, no se pudo leer)` };
+      await db.guardarMensaje(tel, 'user', s.historial[s.historial.length - 1].content);
+      await guardarSesion(s).catch(() => {});
+      return;
+    }
+    if (msg._pdf) {
+      const res = (out.descripcion_foto || '').trim();
+      const etiqueta = `[PDF del cliente: "${msg._pdf.nombre}"${msg._pdf.paginas ? ', ' + msg._pdf.paginas + ' pág.' : ''}]${texto && !/^\[PDF/.test(texto) ? ' Mensaje: "' + texto + '".' : ''}${res ? ' Resumen: ' + res : ''}`;
+      s.historial[s.historial.length - 1] = { role: 'user', content: etiqueta };
+      await db.guardarMensaje(tel, 'user', etiqueta);
+      console.log(JSON.stringify({ evento: 'pdf_analizado', tel, nombre: msg._pdf.nombre, paginas: msg._pdf.paginas, chars: (msg._pdf.texto || '').length }));
+      await enviarWhatsApp(ADMIN_PHONE, `📄 PDF de ${s.nombre || '+' + tel} (${msg._pdf.nombre}${msg._pdf.paginas ? ', ' + msg._pdf.paginas + ' pág.' : ''}):\n${res ? res.slice(0, 700) : '(sin resumen)'}`);
+    }
     if (msg._imagen) {
       // el historial guarda la descripción de la foto (texto), no la imagen
       const desc = (out.descripcion_foto || '').trim();
@@ -1379,7 +1446,12 @@ app.post('/salud/simular', async (req, res) => {
       imagen = `data:${b.headers['content-type'] || 'image/jpeg'};base64,${Buffer.from(b.data).toString('base64')}`; }
     catch (e) { return res.status(400).json({ error: 'no pude descargar la imagen: ' + (e.response?.status || e.message) }); }
   }
-  CASOS_SIM.libre = { origen: req.body.origen || 'directo', turnos, imagen, imagenEn: Number.isInteger(req.body.imagen_en) ? req.body.imagen_en : turnos.length - 1 };
+  let pdf = null;
+  if (req.body.pdf_url) {
+    try { const b = await axios.get(String(req.body.pdf_url), { responseType: 'arraybuffer', timeout: 30000 }); pdf = await leerPdfBuffer(Buffer.from(b.data), String(req.body.pdf_url).split('/').pop().split('?')[0] || 'documento.pdf'); }
+    catch (e) { return res.status(400).json({ error: 'no pude descargar el PDF: ' + (e.response?.status || e.message) }); }
+  }
+  CASOS_SIM.libre = { origen: req.body.origen || 'directo', turnos, imagen, imagenEn: Number.isInteger(req.body.imagen_en) ? req.body.imagen_en : turnos.length - 1, pdf, pdfEn: Number.isInteger(req.body.pdf_en) ? req.body.pdf_en : turnos.length - 1 };
   return simular(req, res, 'libre');
 });
 app.get('/salud/simular', (req, res) => simular(req, res));
@@ -1396,16 +1468,18 @@ async function simular(req, res, casoForzado) {
     for (const [ti, t] of c.turnos.entries()) {
       s.historial.push({ role: 'user', content: t });
       const img = c.imagen && ti === c.imagenEn ? c.imagen : null;
-      const out = await consultarClaude(s, img);
+      const pdfx = c.pdf && ti === c.pdfEn ? c.pdf : null;
+      const out = await consultarClaude(s, img, pdfx);
       reforzarSalida(s, out, t);
       if (RESPUESTAS_AUTO && out.respuesta && out.confianza === 'baja') { out.consultar_admin = true; out.pregunta_admin = (out.pregunta_admin || '🤔') + ' | borrador: ' + out.respuesta.slice(0, 200); out.respuesta = 'Permítame un momento, por favor, y le confirmo.'; }
       if (img) s.historial[s.historial.length - 1] = { role: 'user', content: `[Foto del cliente] Se ve: ${out.descripcion_foto || ''}` };
+      if (pdfx) s.historial[s.historial.length - 1] = { role: 'user', content: `[PDF del cliente: "${pdfx.nombre}"] Resumen: ${out.descripcion_foto || ''}` };
       if (out.linea && ['servicios', 'academy'].includes(out.linea)) s.linea = out.linea;
       const resp0 = formatearParaCliente(deTutear(unaPregunta(out.respuesta || '')));
       const resp = esSeguroParaCliente(resp0) ? resp0 : (resp0 ? '🛡️BLOQUEADO: ' + resp0.slice(0, 200) : '(sin respuesta: acuse «Permítame un momento…» + consulta a Christian)');
       s.historial.push({ role: 'assistant', content: resp });
       if (out.enviar_brochure) s.historial.push({ role: 'assistant', content: '[Documento: brochure PDF]' });
-      pasos.push({ cliente: t, bot: resp, confianza: out.confianza, linea: out.linea, etapa: out.etapa, enviar_brochure: !!out.enviar_brochure, enviar_temario: !!out.enviar_temario, consultar_admin: !!out.consultar_admin, pregunta_admin: out.pregunta_admin || '', encuesta: [out.encuesta_horario, out.encuesta_mes].filter(Boolean).join(' / '), descripcion_foto: out.descripcion_foto || '' });
+      pasos.push({ cliente: t, bot: resp, resumen: out.descripcion_foto || '', confianza: out.confianza, linea: out.linea, etapa: out.etapa, enviar_brochure: !!out.enviar_brochure, enviar_temario: !!out.enviar_temario, consultar_admin: !!out.consultar_admin, pregunta_admin: out.pregunta_admin || '', encuesta: [out.encuesta_horario, out.encuesta_mes].filter(Boolean).join(' / '), descripcion_foto: out.descripcion_foto || '' });
     }
     res.json({ caso, pasos });
   } catch (e) { res.json({ error: e.response?.data?.error?.message || e.message, pasos }); }
