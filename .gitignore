@@ -3,3 +3,5 @@ node_modules/
 *.backup.js
 pruebas/resultado_*.md
 pruebas/metrado_ejemplo.xlsx
+pruebas/*.jpg
+pruebas/*.mp4

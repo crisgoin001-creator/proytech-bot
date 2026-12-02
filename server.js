@@ -115,6 +115,9 @@ function reforzarSalida(s, out, texto) {
   const linea = out.linea && out.linea !== 'indefinida' ? out.linea : s.linea;
   const t = String(texto || '');
   if (out.consultar_admin) return out;
+  // Equipos fuera de nuestro alcance principal (mecánica/neumática/refrigeración): Christian decide si se toma solo la parte eléctrica
+  const RX_FUERA = /(cajas? de aire|neum[aá]tic|compresor|aire acondicionado|refrigeraci|c[aá]mara de fr[ií]o|chiller|soplador|hidr[aá]ulic|caldera)/i;
+  if (linea !== 'academy' && RX_FUERA.test(t + ' ' + (out.descripcion_foto || ''))) { out.consultar_admin = true; out.pregunta_admin = out.pregunta_admin || `🧭 Fuera de alcance principal (mecánico/neumático): ${t.slice(0, 160)}. ¿Lo tomamos solo en la parte eléctrica/control?`; return out; }
   if ((linea === 'servicios' || (linea !== 'academy' && RX_TEMA_SERV.test(t) && !/curso|clase|aprender|capacitaci/i.test(t))) && RX_PRECIO_SERV.test(t)) { out.consultar_admin = true; out.pregunta_admin = out.pregunta_admin || `💲 Pide precio (servicios): ${t.slice(0, 200)}`; }
   else if (RX_EMPRESA_GRUPO.test(t)) { out.consultar_admin = true; out.pregunta_admin = out.pregunta_admin || `🏢 Capacitación para empresa / grupo: ${t.slice(0, 200)}`; }
   return out;
@@ -408,9 +411,12 @@ async function consultarClaude(s, imagen = null, pdf = null) {
   // Con foto o PDF: el último mensaje del cliente se envía al modelo con el adjunto (el historial guarda solo texto)
   const ultimo = s.historial[s.historial.length - 1]?.content || '';
   let hist = s.historial;
-  if (imagen) hist = [...s.historial.slice(0, -1), { role: 'user', content: [
-    { type: 'text', text: `${ultimo}\n[El cliente envió esta FOTO. Analízala según la sección FOTOS.]` },
-    { type: 'image_url', image_url: { url: imagen } }] }];
+  if (imagen) {
+    const imgs = (Array.isArray(imagen) ? imagen : [imagen]).slice(0, 6);
+    const nota = s._esVideo ? `[El cliente envió un VIDEO; estos son ${imgs.length} fotogramas tomados a lo largo del video (no hay audio). Analízalos según la sección FOTOS y di que revisaste su video.]`
+      : imgs.length > 1 ? `[El cliente envió ${imgs.length} FOTOS. Analízalas juntas según la sección FOTOS.]` : '[El cliente envió esta FOTO. Analízala según la sección FOTOS.]';
+    hist = [...s.historial.slice(0, -1), { role: 'user', content: [{ type: 'text', text: `${ultimo}\n${nota}` }, ...imgs.map(u => ({ type: 'image_url', image_url: { url: u } }))] }];
+  }
   else if (pdf?.texto) hist = [...s.historial.slice(0, -1), { role: 'user', content:
     `${ultimo}\n[El cliente envió el ${pdf.tipo || 'PDF'} "${pdf.nombre}"${pdf.paginas ? ' (' + pdf.paginas + (pdf.tipo === 'Excel' ? ' hojas' : ' pág.') + ')' : ''}. Contenido extraído${pdf.recortado ? ' (recortado, solo el inicio)' : ''}:]\n${pdf.texto}\n[Fin del documento. Analízalo según la sección DOCUMENTOS PDF (aplica igual a Excel y Word).]` }];
   else if (pdf?.dataUrl) hist = [...s.historial.slice(0, -1), { role: 'user', content: [
@@ -924,6 +930,28 @@ async function leerWordBuffer(buf, nombre) {
   } catch (e) { console.error('docx:', e.message); return { tipo: 'Word', nombre, ilegible: true }; }
 }
 
+// Video: se extraen 4 fotogramas con ffmpeg para que la IA "vea" el video (sin audio)
+async function fotogramasVideo(buf) {
+  const fs = require('fs'), path = require('path'), os = require('os'), { execFile } = require('child_process');
+  let ffmpeg; try { ffmpeg = require('ffmpeg-static'); } catch { return []; }
+  if (!ffmpeg || !fs.existsSync(ffmpeg)) return [];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vid-'));
+  const entrada = path.join(dir, 'in.mp4');
+  fs.writeFileSync(entrada, buf);
+  const correr = args => new Promise((ok, mal) => execFile(ffmpeg, args, { timeout: 60000 }, (e, so, se) => e ? mal(new Error(String(se || e.message).slice(-300))) : ok(String(se))));
+  try {
+    const info = await correr(['-i', entrada]).catch(e => e.message);
+    const m = String(info).match(/Duration: (\d+):(\d+):([\d.]+)/);
+    const dur = m ? (+m[1]) * 3600 + (+m[2]) * 60 + parseFloat(m[3]) : 8;
+    const out = [];
+    for (const f of [0.1, 0.35, 0.6, 0.85]) {
+      const salida = path.join(dir, `f${f}.jpg`);
+      try { await correr(['-ss', String(Math.max(0, dur * f)), '-i', entrada, '-frames:v', '1', '-vf', 'scale=960:-2', '-q:v', '5', '-y', salida]); out.push('data:image/jpeg;base64,' + fs.readFileSync(salida).toString('base64')); } catch {}
+    }
+    return out;
+  } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} }
+}
+
 // Descarga un PDF de WhatsApp y extrae su texto (máx. 10 MB, 20 páginas, ~15 000 caracteres)
 const pdfParse = require('pdf-parse/lib/pdf-parse.js');
 async function leerPdfBuffer(buf, nombre) {
@@ -959,16 +987,35 @@ const colas = new Map();
 const ESPERA_AGRUPAR_MS = Number(process.env.ESPERA_AGRUPAR_MS || 6000);
 function encolarMensaje(msg, contacto) {
   const tel = msg.from || msg.from_user_id;
-  if (!tel || tel === ADMIN_PHONE || msg.type !== 'text') { procesarMensaje(msg, contacto).catch(e => console.error('Error procesando mensaje:', e)); return; }
+  const agrupable = ['text', 'image', 'document', 'video'].includes(msg.type);
+  if (!tel || tel === ADMIN_PHONE || !agrupable) { procesarMensaje(msg, contacto).catch(e => console.error('Error procesando mensaje:', e)); return; }
   mostrarEscribiendo(msg.id);
   const c = colas.get(tel) || { msgs: [], contacto, timer: null, inicio: Date.now() };
   c.msgs.push(msg); c.contacto = contacto || c.contacto;
   clearTimeout(c.timer);
   c.timer = setTimeout(() => {
     colas.delete(tel);
-    const unido = { ...c.msgs[c.msgs.length - 1], text: { body: c.msgs.map(m => m.text?.body || '').filter(Boolean).join('\n') }, _ids: c.msgs.map(m => m.id), _inicio: c.inicio };
-    for (const m of c.msgs.slice(0, -1)) procesados.add(m.id);
-    procesarMensaje(unido, c.contacto).catch(e => console.error('Error procesando mensaje:', e));
+    const textos = c.msgs.filter(m => m.type === 'text').map(m => m.text?.body || '').filter(Boolean);
+    const medios = c.msgs.filter(m => m.type !== 'text');
+    if (!medios.length) {
+      const unido = { ...c.msgs[c.msgs.length - 1], text: { body: textos.join('\n') }, _ids: c.msgs.map(m => m.id), _inicio: c.inicio };
+      for (const m of c.msgs.slice(0, -1)) procesados.add(m.id);
+      procesarMensaje(unido, c.contacto).catch(e => console.error('Error procesando mensaje:', e));
+      return;
+    }
+    // Hay fotos/archivos/videos: se responde UNA sola vez, con el texto del cliente como pie del adjunto principal
+    const docs = medios.filter(m => m.type !== 'image');
+    const fotos = medios.filter(m => m.type === 'image');
+    const principal = docs.length ? docs[docs.length - 1] : fotos[fotos.length - 1];
+    const campo = principal.type; // image | document | video
+    const pie = [principal[campo]?.caption, ...fotos.filter(f => f !== principal).map(f => f.image?.caption), ...textos].filter(Boolean).join('\n');
+    const final = { ...principal, [campo]: { ...principal[campo], caption: pie }, _ids: c.msgs.map(m => m.id), _inicio: c.inicio };
+    if (campo === 'image') final._extraImagenes = fotos.filter(f => f !== principal).map(f => f.image?.id).filter(Boolean);
+    for (const m of c.msgs) if (m !== principal) procesados.add(m.id);
+    // otros documentos/videos (si mandó varios) se procesan aparte, sin perderlos
+    const aparte = campo === 'image' ? docs.slice(0, -1) : [...docs.slice(0, -1), ...fotos];
+    for (const d of aparte) { procesados.delete(d.id); procesarMensaje(d, c.contacto).catch(e => console.error('Error procesando mensaje:', e)); }
+    procesarMensaje(final, c.contacto).catch(e => console.error('Error procesando mensaje:', e));
   }, ESPERA_AGRUPAR_MS);
   colas.set(tel, c);
 }
@@ -988,12 +1035,33 @@ async function procesarMensaje(msg, contacto) {
 
   // Mensajes que no son texto (audio, imagen, documento...)
   if (msg.type !== 'text') {
+    s._esVideo = false;
     const t = msg.type === 'interactive' ? (msg.interactive?.button_reply?.title || msg.interactive?.list_reply?.title)
       : msg.type === 'button' ? msg.button?.text : null; // botones de respuesta rápida de plantillas
     if (!t && msg.type === 'image' && msg.image?.id && tel !== ADMIN_PHONE) {
       try { msg._imagen = await descargarImagenWA(msg.image.id); } catch (e) { console.error('Descarga de imagen:', e.response?.status || e.message); }
-      if (msg._imagen) { const [cab, b64] = msg._imagen.split(','); const ext = (cab.match(/image\/(\w+)/) || [, 'jpg'])[1]; guardarAdjunto(tel, `foto.${ext}`, Buffer.from(b64, 'base64'), cab.slice(5, cab.indexOf(';'))).catch(() => {}); }
+      if (msg._imagen && msg._extraImagenes?.length) {
+        const extras = [];
+        for (const id of msg._extraImagenes.slice(0, 5)) { try { const u = await descargarImagenWA(id); if (u) { extras.push(u); const [c2, b2] = u.split(','); guardarAdjunto(tel, 'foto.jpg', Buffer.from(b2, 'base64'), c2.slice(5, c2.indexOf(';'))).catch(() => {}); } } catch {} }
+        if (extras.length) { const principal = msg._imagen; msg._imagen = [...extras, principal]; msg._imagenPrincipal = principal; }
+      }
+      if (msg._imagen) { const [cab, b64] = (msg._imagenPrincipal || msg._imagen).split(','); const ext = (cab.match(/image\/(\w+)/) || [, 'jpg'])[1]; guardarAdjunto(tel, `foto.${ext}`, Buffer.from(b64, 'base64'), cab.slice(5, cab.indexOf(';'))).catch(() => {}); }
       if (msg._imagen) msg.text = { body: (msg.image.caption || '').trim() || '[Foto]' };
+    }
+    if (!t && msg.type === 'video' && msg.video?.id && tel !== ADMIN_PHONE) {
+      try {
+        const m = await descargarMediaWA(msg.video.id, 20 * 1024 * 1024);
+        if (m) {
+          await guardarAdjunto(tel, 'video.' + ((m.mime.match(/video\/(\w+)/) || [, 'mp4'])[1]), m.buf, m.mime);
+          const frames = await fotogramasVideo(m.buf);
+          if (frames.length) { msg._imagen = frames; s._esVideo = true; msg.text = { body: (msg.video.caption || '').trim() || '[Video]' }; }
+        }
+      } catch (e) { console.error('Video:', e.response?.status || e.message); }
+      if (!msg._imagen) {
+        await enviarWhatsApp(tel, 'Gracias, recibimos su video. Uno de nuestros ingenieros lo revisa y le respondemos por aquí. Mientras tanto, ¿me cuenta en un mensaje qué está pasando con el equipo?');
+        await enviarWhatsApp(ADMIN_PHONE, `🎥 Video de ${s.nombre || '+' + tel} que no pude analizar. Revísalo en el chat.`);
+        return;
+      }
     }
     const esPdf = msg.type === 'document' && msg.document?.id && (/pdf/i.test(msg.document.mime_type || '') || /\.pdf$/i.test(msg.document.filename || ''));
     if (!t && esPdf && tel !== ADMIN_PHONE) {
@@ -1149,11 +1217,13 @@ async function procesarMensaje(msg, contacto) {
     if (msg._imagen) {
       // el historial guarda la descripción de la foto (texto), no la imagen
       const desc = (out.descripcion_foto || '').trim();
-      const etiqueta = `[Foto del cliente${texto && texto !== '[Foto]' ? ': "' + texto + '"' : ''}]${desc ? ' Se ve: ' + desc : ''}`;
+      const tipoMedia = s._esVideo ? 'Video' : Array.isArray(msg._imagen) ? `${msg._imagen.length} fotos` : 'Foto';
+      const etiqueta = `[${tipoMedia} del cliente${texto && !/^\[(Foto|Video)\]$/.test(texto) ? ': "' + texto + '"' : ''}]${desc ? ' Se ve: ' + desc : ''}`;
+      s._esVideo = false;
       s.historial[s.historial.length - 1] = { role: 'user', content: etiqueta };
       await db.guardarMensaje(tel, 'user', etiqueta);
       console.log(JSON.stringify({ evento: 'foto_analizada', tel, desc: desc.slice(0, 200) }));
-      if (desc) await enviarWhatsApp(ADMIN_PHONE, `📷 Foto de ${s.nombre || tel}: ${desc.slice(0, 500)}`);
+      if (desc) await enviarWhatsApp(ADMIN_PHONE, `${tipoMedia === 'Video' ? '🎥' : '📷'} ${tipoMedia} de ${s.nombre || tel}: ${desc.slice(0, 500)}`);
     }
   } catch (e) {
     console.error('Error OpenRouter:', JSON.stringify(e.response?.data || e.message));
@@ -1512,8 +1582,16 @@ app.post('/salud/simular', async (req, res) => {
   const turnos = (req.body?.turnos || []).slice(0, 6).map(t => String(t).slice(0, 600));
   if (!turnos.length) return res.status(400).json({ error: 'faltan turnos' });
   let imagen = null;
+  const esLocal = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+  const leerLocal = u => require('fs').readFileSync(require('path').join(__dirname, 'pruebas', require('path').basename(String(u).slice(6))));
+  let esVideoSim = false;
+  if (req.body.video_url && String(req.body.video_url).startsWith('local:') && esLocal) {
+    const fr = await fotogramasVideo(leerLocal(req.body.video_url));
+    if (!fr.length) return res.status(400).json({ error: 'no pude extraer fotogramas del video' });
+    imagen = fr; esVideoSim = true;
+  }
   if (req.body.imagen_url) {
-    try { const b = await axios.get(String(req.body.imagen_url), { responseType: 'arraybuffer', timeout: 20000, headers: { 'User-Agent': 'ProyTechBot/1.0 (simulacion)' } });
+    try { const local = String(req.body.imagen_url).startsWith('local:') && esLocal; const b = local ? { data: leerLocal(req.body.imagen_url), headers: { 'content-type': 'image/jpeg' } } : await axios.get(String(req.body.imagen_url), { responseType: 'arraybuffer', timeout: 20000, headers: { 'User-Agent': 'ProyTechBot/1.0 (simulacion)' } });
       imagen = `data:${b.headers['content-type'] || 'image/jpeg'};base64,${Buffer.from(b.data).toString('base64')}`; }
     catch (e) { return res.status(400).json({ error: 'no pude descargar la imagen: ' + (e.response?.status || e.message) }); }
   }
@@ -1526,7 +1604,7 @@ app.post('/salud/simular', async (req, res) => {
       const b = local ? { data: (() => { const pth = require('path'), fsx = require('fs'), base = pth.basename(String(req.body.pdf_url).slice(6)); const f1 = pth.join(__dirname, 'pruebas', base); return fsx.readFileSync(fsx.existsSync(f1) ? f1 : pth.join(__dirname, 'public', base)); })() } : await axios.get(String(req.body.pdf_url), { responseType: 'arraybuffer', timeout: 30000 }); const nom = String(req.body.pdf_url).split('/').pop().split('?')[0] || 'documento.pdf'; const bb = Buffer.from(b.data); pdf = /\.(xlsx|xls|csv)$/i.test(nom) ? leerExcelBuffer(bb, nom) : /\.docx$/i.test(nom) ? await leerWordBuffer(bb, nom) : await leerPdfBuffer(bb, nom); }
     catch (e) { return res.status(400).json({ error: 'no pude descargar el PDF: ' + (e.response?.status || e.message) }); }
   }
-  CASOS_SIM.libre = { origen: req.body.origen || 'directo', turnos, imagen, imagenEn: Number.isInteger(req.body.imagen_en) ? req.body.imagen_en : turnos.length - 1, pdf, pdfEn: Number.isInteger(req.body.pdf_en) ? req.body.pdf_en : turnos.length - 1 };
+  CASOS_SIM.libre = { origen: req.body.origen || 'directo', turnos, imagen, esVideo: esVideoSim, imagenEn: Number.isInteger(req.body.imagen_en) ? req.body.imagen_en : turnos.length - 1, pdf, pdfEn: Number.isInteger(req.body.pdf_en) ? req.body.pdf_en : turnos.length - 1 };
   return simular(req, res, 'libre');
 });
 app.get('/salud/simular', (req, res) => simular(req, res));
@@ -1544,6 +1622,7 @@ async function simular(req, res, casoForzado) {
   if (usoDia + c.turnos.length > topeDia) return res.status(429).json({ error: `tope diario de pruebas alcanzado (${usoDia}/${topeDia} turnos). Sube SIM_MAX_TURNOS_DIA si es necesario.` });
   try { fs.writeFileSync(archivoUso, JSON.stringify({ turnos: usoDia + c.turnos.length })); } catch {}
   const s = sesionNueva('SIMULACION'); s.origen = c.origen; s.linea = detectarLinea(c.turnos[0]);
+  if (c.esVideo) s._esVideo = true;
   const pasos = [];
   try {
     for (const [ti, t] of c.turnos.entries()) {
