@@ -315,7 +315,7 @@ ESTADO DE LA CONVERSACIÓN
 - Encuesta de horario ya registrada: ${((s.historial || []).filter(m => /^\[Encuesta demo\]/.test(m.content || '')).pop() || {}).content || 'no'}
 - Consulta pendiente con Christian: ${s.pendiente ? 'sí (no vuelvas a consultar lo mismo; mantén al cliente atendido)' : 'no'}
 - Documentos ya enviados en este chat: ${['brochure', 'temario'].filter(d => (s.historial || []).some(m => new RegExp('\\[Documento: ' + d, 'i').test(m.content || ''))).join(', ') || 'ninguno'}. Si vuelve a pedir uno que ya se envió, dile que se lo enviamos arriba en el chat y pregúntale si le llegó; NO prometas enviarlo de nuevo. Solo si dice que no le llegó, marca enviar_brochure=true.
-- Preguntas que ya le hiciste al cliente en esta conversación: ${(s.historial || []).filter(m => m.role === 'assistant' && /\?\s*$/.test(m.content || '')).length}${/(se dispara|falla|parad[ao]|no (prende|arranca|enciende)|alarma|se cay[oó]|emergencia|urgente)/i.test((s.historial || []).filter(m => m.role === 'user').map(m => m.content).join(' ')) ? '\n- ATENCIÓN: el cliente reporta una FALLA. Si ya hiciste 2 o más preguntas, o si dice que la planta/línea está parada, NO hagas más preguntas: ofrece la visita técnica de diagnóstico o la llamada por WhatsApp con uno de nuestros ingenieros y marca consultar_admin=true con el resumen.' : ''}
+${(() => { const usr = (s.historial || []).filter(m => m.role === 'user').map(m => m.content || '').join(' '); const tieneRuc = /\b(10|20)\d{9}\b/.test(usr); const pidio = (s.historial || []).some(m => m.role === 'assistant' && /RUC/i.test(m.content || '')); return (s.linea === 'servicios' && !tieneRuc && !pidio) ? '- ⚠️ DATOS DE CONTACTO PENDIENTES: aún no tienes nombre, empresa ni RUC y no los has pedido. Si el cliente ya dijo qué servicio o cotización necesita (o envió un documento), en ESTE mensaje reconoce su pedido en 1 frase y pide: "Para registrar su solicitud, ¿me indica su nombre, el nombre de su empresa y su RUC?" (esa es tu única pregunta).\n' : ''; })()}- Preguntas que ya le hiciste al cliente en esta conversación: ${(s.historial || []).filter(m => m.role === 'assistant' && /\?\s*$/.test(m.content || '')).length}${/(se dispara|falla|parad[ao]|no (prende|arranca|enciende)|alarma|se cay[oó]|emergencia|urgente)/i.test((s.historial || []).filter(m => m.role === 'user').map(m => m.content).join(' ')) ? '\n- ATENCIÓN: el cliente reporta una FALLA. Si ya hiciste 2 o más preguntas, o si dice que la planta/línea está parada, NO hagas más preguntas: ofrece la visita técnica de diagnóstico o la llamada por WhatsApp con uno de nuestros ingenieros y marca consultar_admin=true con el resumen.' : ''}
 `;
 }
 
@@ -1519,7 +1519,11 @@ app.post('/salud/simular', async (req, res) => {
   }
   let pdf = null;
   if (req.body.pdf_url) {
-    try { const b = await axios.get(String(req.body.pdf_url), { responseType: 'arraybuffer', timeout: 30000 }); const nom = String(req.body.pdf_url).split('/').pop().split('?')[0] || 'documento.pdf'; const bb = Buffer.from(b.data); pdf = /\.(xlsx|xls|csv)$/i.test(nom) ? leerExcelBuffer(bb, nom) : /\.docx$/i.test(nom) ? await leerWordBuffer(bb, nom) : await leerPdfBuffer(bb, nom); }
+    try {
+      // "local:<archivo>" lee de la carpeta pruebas/ (solo desde la misma PC)
+      const local = String(req.body.pdf_url).startsWith('local:');
+      if (local && !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)) return res.sendStatus(403);
+      const b = local ? { data: (() => { const pth = require('path'), fsx = require('fs'), base = pth.basename(String(req.body.pdf_url).slice(6)); const f1 = pth.join(__dirname, 'pruebas', base); return fsx.readFileSync(fsx.existsSync(f1) ? f1 : pth.join(__dirname, 'public', base)); })() } : await axios.get(String(req.body.pdf_url), { responseType: 'arraybuffer', timeout: 30000 }); const nom = String(req.body.pdf_url).split('/').pop().split('?')[0] || 'documento.pdf'; const bb = Buffer.from(b.data); pdf = /\.(xlsx|xls|csv)$/i.test(nom) ? leerExcelBuffer(bb, nom) : /\.docx$/i.test(nom) ? await leerWordBuffer(bb, nom) : await leerPdfBuffer(bb, nom); }
     catch (e) { return res.status(400).json({ error: 'no pude descargar el PDF: ' + (e.response?.status || e.message) }); }
   }
   CASOS_SIM.libre = { origen: req.body.origen || 'directo', turnos, imagen, imagenEn: Number.isInteger(req.body.imagen_en) ? req.body.imagen_en : turnos.length - 1, pdf, pdfEn: Number.isInteger(req.body.pdf_en) ? req.body.pdf_en : turnos.length - 1 };
@@ -1533,6 +1537,12 @@ async function simular(req, res, casoForzado) {
   if (++simUso.n > 60) return res.status(429).json({ error: 'límite de simulaciones por hora' });
   const c = CASOS_SIM[caso];
   if (!c) return res.json({ casos: Object.keys(CASOS_SIM) });
+  // Tope diario de gasto en pruebas (cada turno ≈ US$ 0.005): por defecto 40 turnos/día ≈ US$ 0.20
+  const topeDia = Number(process.env.SIM_MAX_TURNOS_DIA || 40);
+  const fs = require('fs'), archivoUso = require('path').join(require('os').tmpdir(), `proytech_sim_${new Date().toLocaleDateString('en-CA', { timeZone: 'America/Lima' })}.json`);
+  let usoDia = 0; try { usoDia = JSON.parse(fs.readFileSync(archivoUso, 'utf8')).turnos || 0; } catch {}
+  if (usoDia + c.turnos.length > topeDia) return res.status(429).json({ error: `tope diario de pruebas alcanzado (${usoDia}/${topeDia} turnos). Sube SIM_MAX_TURNOS_DIA si es necesario.` });
+  try { fs.writeFileSync(archivoUso, JSON.stringify({ turnos: usoDia + c.turnos.length })); } catch {}
   const s = sesionNueva('SIMULACION'); s.origen = c.origen; s.linea = detectarLinea(c.turnos[0]);
   const pasos = [];
   try {
