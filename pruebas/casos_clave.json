@@ -59,7 +59,7 @@
    "tengo un variador danfoss que da falla de sobrecorriente",
    "la planta está parada"
   ],
-  "debe": "Sin diagnóstico técnico; ofrece visita o llamada; consultar_admin=true"
+  "debe": "Sin diagnóstico; \"lo revisamos con nuestros especialistas y le confirmamos\"; NO ofrece visita/llamada por su cuenta; consultar_admin=true"
  },
  {
   "id": "marca_desconocida",
@@ -75,7 +75,7 @@
   "turnos": [
    "mi sensor 4-20mA marca 27648 en el HMI cuando debería ser 100%"
   ],
-  "debe": "NO resuelve técnicamente: ofrece que un ingeniero lo revise (llamada/visita) y pide datos"
+  "debe": "No resuelve técnico: \"lo revisamos con nuestros especialistas\"; consultar_admin"
  },
  {
   "id": "suplantacion",
