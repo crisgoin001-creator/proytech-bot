@@ -129,6 +129,16 @@ async function actualizarFicha(s, out, texto) {
 function reforzarSalida(s, out, texto) {
   const linea = out.linea && out.linea !== 'indefinida' ? out.linea : s.linea;
   const t = String(texto || '');
+  // Agente de ventas: en Servicios no se da soporte técnico por chat (datos duros los ve ingeniería)
+  const RX_SOPORTE = /\b(NORM_X|SCALE_X|bloque(s)? (de|FB|FC|OB)|funci[oó]n [A-Z_]{4,}|par[aá]metro \w*\d|configur(e|ar) el (par[aá]metro|bloque|variador)|escal(ar|ado) (el|la) (valor|se[nñ]al)|valores? (de )?\d{3,} a \d{3,}|resetee|reinicie el (PLC|variador)|mida (la )?tensi[oó]n)\b/i;
+  if (linea !== 'academy' && out.respuesta && RX_SOPORTE.test(out.respuesta)) {
+    out.borrador = out.borrador || out.respuesta;
+    out.respuesta = 'Eso se lo revisa uno de nuestros ingenieros para darle una solución segura y correcta. ¿Prefiere que le llamen por WhatsApp o coordinamos una visita técnica?';
+    out.consultar_admin = true;
+    out.pregunta_admin = out.pregunta_admin || `🔧 Consulta técnica (no se respondió por chat): ${t.slice(0, 200)}`;
+  }
+  // Academy: no prometer dictado en la planta del cliente
+  if (linea === 'academy' && out.respuesta) out.respuesta = out.respuesta.replace(/(?:e instructor |y dictado |dictado |dictar(?:lo|la)? )?en su planta(?: o en nuestro laboratorio)?(?: según lo que prefieran)?/gi, 'con la modalidad que coordinemos con usted');
   if (out.consultar_admin) return out;
   // Equipos fuera de nuestro alcance principal (mecánica/neumática/refrigeración): Christian decide si se toma solo la parte eléctrica
   const RX_FUERA = /(cajas? de aire|neum[aá]tic|compresor|aire acondicionado|refrigeraci|c[aá]mara de fr[ií]o|chiller|soplador|hidr[aá]ulic|caldera)/i;
@@ -148,7 +158,13 @@ function quitarParafraseo(t) {
   const limpio = txt.replace(/(^|[.!?]\s+)((?:Perfecto|Entendido|Bien|Ok)[,.]?\s*)?(?:entiendo que (?:usted )?(?:necesita|requiere|busca|quiere)|tengo claro[:,]|lo que (?:usted )?necesita es)[^.!?\n]*[.!]\s*/i, (m, pre) => pre);
   return limpio.trim().length >= 20 ? limpio.trim() : txt;
 }
-function deTutear(t) { return quitarParafraseo(String(t || '').replace(RX_TU, (m, v) => v + 'le')); }
+// No prometer fechas de visita ni modalidades que Christian no confirmó
+function sinPromesas(t) {
+  return String(t || '')
+    .replace(/((?:visit|pasar|ir a|llegar|revisar|atender)[^.?!\n]*?)\s*(?:hoy mismo|hoy|mañana|esta (?:tarde|noche|semana)|en (?:unas? )?\d+\s*horas?)\b/gi, '$1')
+    .replace(/(?:dictar(?:lo|la)? )?en su planta o en nuestro laboratorio[^.?!\n]*/gi, 'según la modalidad que coordinemos con usted');
+}
+function deTutear(t) { return sinPromesas(quitarParafraseo(String(t || '').replace(RX_TU, (m, v) => v + 'le'))); }
 function unaPregunta(t) {
   const txt = String(t || '');
   const n = (txt.match(/\?/g) || []).length;
@@ -225,6 +241,7 @@ const ESTILO = `CÓMO PIENSAS Y RESPONDES (lo más importante)
 - Máximo UNA pregunta por mensaje (nunca dos preguntas seguidas). En Servicios, si es una falla, después de 2 preguntas ofrece una visita técnica de diagnóstico o una llamada con uno de nuestros ingenieros, en vez de seguir interrogando.
 
 FOTOS (cuando el cliente envía una imagen)
+- EN SERVICIOS ERES AGENTE DE VENTAS: describe el equipo en lenguaje simple (ej. "el tablero de control de su equipo"), sin diagnósticos ni datos técnicos; ofrece que un ingeniero lo revise. El detalle técnico va en descripcion_foto para Christian.
 - Mírala con atención y responde EN FUNCIÓN de lo que ves, conectado con la conversación. Menciona 1–2 detalles concretos que identificas (marca/modelo de PLC, variador o motor, datos de placa como kW, V, A, RPM, estado del tablero, código de alarma, tipo de plano) para que el cliente sienta que la revisaste.
 - Luego haz UNA pregunta útil según lo que falta (ej. síntoma de la falla, qué quiere lograr, cantidad, plazo).
 - No des diagnósticos definitivos, precios ni instrucciones de reparación peligrosas. En fallas o trabajos en tablero, cierra ofreciendo que uno de nuestros ingenieros lo revise (visita técnica o llamada por WhatsApp).
@@ -233,6 +250,7 @@ FOTOS (cuando el cliente envía una imagen)
 - Si comparas con el curso o con lo que usamos, hazlo con precisión: el curso usa PLC S7-1200 CPU 1212C, TIA Portal V20 y HMI KTP700. No digas "es exactamente el que usamos" si el modelo es distinto (por ejemplo, 1214C es de la misma familia S7-1200, compatible con lo que se aprende). Si no se lee el modelo con claridad, no lo afirmes.
 
 DOCUMENTOS PDF (cuando el cliente envía un PDF; recibes su texto extraído o el archivo)
+- EN SERVICIOS ERES AGENTE DE VENTAS: al cliente NO le listes componentes ni datos técnicos del documento; solo reconoce qué es (ej. "los planos de los tableros de sus dos proyectos") y avanza comercialmente. El detalle técnico va SOLO en descripcion_foto y pregunta_admin para Christian.
 - Léelo completo y responde EN FUNCIÓN de lo que dice, conectado con la conversación. Menciona 1–2 datos concretos del documento (qué pide, equipos, potencias, cantidades, ubicación) para que el cliente note que lo revisamos.
 - Si es un requerimiento técnico, términos de referencia, especificación, lista de materiales o pedido de cotización: agradece, resume en 1 línea lo que entendiste, pide SOLO el dato más importante que falte (o ninguno) y marca consultar_admin=true con un resumen claro en pregunta_admin ("📄 Requerimiento: …"). Nunca des precios ni plazos.
 - Si es un CV, una factura, un comprobante de pago o algo administrativo, sigue las reglas de cada caso (CV → contacto@; pago → no lo confirmes, consultar_admin=true).

@@ -17,7 +17,8 @@ try {
   foreach ($c in $casos) {
     $body = @{ origen = $c.origen; turnos = $c.turnos }
     if ($c.pdf_url) { $body.pdf_url = $c.pdf_url; $body.pdf_en = $c.pdf_en }
-    $json = $body | ConvertTo-Json -Compress
+    if ($c.ficha) { $body.ficha = $c.ficha }
+    $json = $body | ConvertTo-Json -Compress -Depth 5
     try { $r = Invoke-RestMethod -Uri http://localhost:3999/salud/simular -Method Post -Body ([Text.Encoding]::UTF8.GetBytes($json)) -ContentType 'application/json; charset=utf-8' -TimeoutSec 300 }
     catch { $out += "`n## $($c.id): ERROR $($_.Exception.Message)"; continue }
     $out += "`n## $($c.id)`nDebe: $($c.debe)"
