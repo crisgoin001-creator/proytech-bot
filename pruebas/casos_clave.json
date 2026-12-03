@@ -119,5 +119,14 @@
    "ruc": "20607938271"
   },
   "debe": "Agente de ventas: reconoce los planos sin listar componentes, no pide RUC, como máximo 1 pregunta comercial (plazo o suministro/instalación), consultar_admin con detalle técnico"
+ },
+ {
+  "id": "aplicacion_linea",
+  "origen": "directo",
+  "turnos": [
+   "Buenas, necesitamos automatizar una línea de envasado de yogurt que hoy funciona con relés",
+   "somos Lácteos Andinos SAC, RUC 20512345678, soy Carlos"
+  ],
+  "debe": "Ingeniero de aplicaciones: 1 pregunta técnica por encima (cuántos equipos/motores, integración, si tienen especificación), sin datos duros; no repite RUC"
  }
 ]

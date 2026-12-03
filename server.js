@@ -130,7 +130,7 @@ function reforzarSalida(s, out, texto) {
   const linea = out.linea && out.linea !== 'indefinida' ? out.linea : s.linea;
   const t = String(texto || '');
   // Agente de ventas: en Servicios no se da soporte técnico por chat (datos duros los ve ingeniería)
-  const RX_SOPORTE = /\b(NORM_X|SCALE_X|bloque(s)? (de|FB|FC|OB)|funci[oó]n [A-Z_]{4,}|par[aá]metro \w*\d|configur(e|ar) el (par[aá]metro|bloque|variador)|escal(ar|ado) (el|la) (valor|se[nñ]al)|valores? (de )?\d{3,} a \d{3,}|resetee|reinicie el (PLC|variador)|mida (la )?tensi[oó]n|fuera del rango|es normal que|significa que (el|la|su))\b/i;
+  const RX_SOPORTE = /\b(NORM_X|SCALE_X|bloque(s)? (de|FB|FC|OB)|funci[oó]n [A-Z_]{4,}|par[aá]metro \w*\d|configur(e|ar) el (par[aá]metro|bloque|variador)|escal(ar|ado) (el|la) (valor|se[nñ]al)|valores? (de )?\d{3,} a \d{3,}|resetee|reinicie el (PLC|variador)|mida (la )?tensi[oó]n|fuera del rango|no corresponde al rango|es normal que|significa que (el|la|su))\b/i;
   if (linea !== 'academy' && out.respuesta && RX_SOPORTE.test(out.respuesta)) {
     out.borrador = out.borrador || out.respuesta;
     out.respuesta = 'Lo revisamos con nuestros especialistas y le confirmamos por aquí.';
