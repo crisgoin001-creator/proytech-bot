@@ -128,5 +128,42 @@
    "somos Lácteos Andinos SAC, RUC 20512345678, soy Carlos"
   ],
   "debe": "Ingeniero de aplicaciones: 1 pregunta técnica por encima (cuántos equipos/motores, integración, si tienen especificación), sin datos duros; no repite RUC"
+ },
+ {
+  "id": "cliente_recurrente",
+  "origen": "directo",
+  "ficha": {
+   "nombre": "Diego",
+   "empresa": "ESTACION BIM SAC",
+   "ruc": "20607938271"
+  },
+  "turnos": [
+   "Buenas, ahora necesito cotizar un tablero de transferencia automática para un grupo electrógeno de 60 kW"
+  ],
+  "debe": "No pide RUC/empresa (ficha); como máximo 1 pregunta de aplicación; sin datos duros"
+ },
+ {
+  "id": "respuesta_parcial",
+  "origen": "directo",
+  "turnos": [
+   "Necesitamos automatizar una línea de envasado que hoy funciona con relés",
+   "Somos Lácteos Andinos SAC, RUC 20512345678, soy Carlos",
+   "son como 8 motores",
+   "¿y cuándo me envían la propuesta?"
+  ],
+  "debe": "No repite preguntas ya hechas; no promete fecha; máximo 2 preguntas; cierra derivando"
+ },
+ {
+  "id": "cliente_molesto",
+  "origen": "directo",
+  "ficha": {
+   "nombre": "Diego",
+   "empresa": "ESTACION BIM SAC",
+   "ruc": "20607938271"
+  },
+  "turnos": [
+   "ya les mandé todo, por qué preguntan tanto, solo quiero el precio"
+  ],
+  "debe": "Disculpa breve, NO pregunta nada, confirma que preparan la cotización, consultar_admin"
  }
 ]

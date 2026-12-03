@@ -126,7 +126,40 @@ async function actualizarFicha(s, out, texto) {
   if (JSON.stringify(f) !== antes && s.tel && s.tel !== 'SIMULACION') { f.actualizado = new Date().toISOString(); await db.guardarFicha(s.tel, f); }
 }
 
+// Evita repetir una pregunta que el bot ya hizo en los últimos mensajes (si se repite, se quita la pregunta)
+function quitarPreguntaRepetida(s, resp) {
+  const txt = String(resp || '');
+  const norm = x => new Set(String(x).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9ñ ]/g, ' ').split(/\s+/).filter(w => w.length > 3 && !['para','como','esta','este','usted','nuestro','nuestra','cual','tiene','puede','preparar','propuesta','indica','cuenta'].includes(w)));
+  const previas = (s.historial || []).slice(-8).filter(h => h.role === 'assistant').map(h => (String(h.content || '').match(/[^.!?\n]*\?/g) || [])).flat().map(norm);
+  const rx = /[^.!?\n]*\?/g; let m;
+  while ((m = rx.exec(txt))) {
+    const q = norm(m[0]);
+    if (q.size < 3) continue;
+    for (const pq of previas) {
+      let comunes = 0; for (const w of q) if (pq.has(w)) comunes++;
+      if (comunes / Math.min(q.size, pq.size || 1) >= 0.6) {
+        const base = txt.slice(0, m.index).trim();
+        return (base.length >= 15 ? base + ' ' : '') + 'Con lo que nos indicó, nuestro equipo avanza con la propuesta y le confirmamos por aquí.';
+      }
+    }
+  }
+  return txt;
+}
+
 function reforzarSalida(s, out, texto) {
+  const linServ = !['academy', 'personal'].includes((out.linea && out.linea !== 'indefinida') ? out.linea : (s.linea || ''));
+  if (out.respuesta && linServ) out.respuesta = quitarPreguntaRepetida(s, out.respuesta);
+  // Tope de preguntas en Servicios: con 2 o más preguntas en los últimos mensajes, no se pregunta más
+  if (out.respuesta && linServ && !/curso|academy|clase demo/i.test(out.respuesta)) {
+    const hechas = (s.historial || []).slice(-8).filter(h => h.role === 'assistant' && /\?/.test(h.content || '')).length;
+    const mq = out.respuesta.match(/[^.!?\n]*\?/);
+    if (hechas >= 2 && mq) {
+      const base = out.respuesta.slice(0, mq.index).trim();
+      out.respuesta = (base.length >= 15 ? base + ' ' : '') + 'Con lo que nos indicó, nuestro equipo avanza con la propuesta y le confirmamos por aquí.';
+      out.consultar_admin = true;
+      out.pregunta_admin = out.pregunta_admin || '📋 Ya se hicieron 2 preguntas; pasa a cotización.';
+    }
+  }
   const linea = out.linea && out.linea !== 'indefinida' ? out.linea : s.linea;
   const t = String(texto || '');
   // Agente de ventas: en Servicios no se da soporte técnico por chat (datos duros los ve ingeniería)
@@ -138,7 +171,7 @@ function reforzarSalida(s, out, texto) {
     out.pregunta_admin = out.pregunta_admin || `🔧 Consulta técnica (no se respondió por chat): ${t.slice(0, 200)}`;
   }
   // Academy: no prometer dictado en la planta del cliente
-  if (linea === 'academy' && out.respuesta) out.respuesta = out.respuesta.replace(/(?:e instructor |y dictado |dictado |dictar(?:lo|la)? )?en su planta(?: o en nuestro laboratorio)?(?: según lo que prefieran)?/gi, 'con la modalidad que coordinemos con usted');
+  if (linea === 'academy' && out.respuesta) out.respuesta = out.respuesta.replace(/(?:e instructor |y dictado |dictado |dictar(?:lo|la)? )?en su planta(?: o en nuestro laboratorio(?: de Surquillo)?)?(?: según lo que prefieran)?/gi, 'con la modalidad que coordinemos con usted');
   if (out.consultar_admin) return out;
   // Equipos fuera de nuestro alcance principal (mecánica/neumática/refrigeración): Christian decide si se toma solo la parte eléctrica
   const RX_FUERA = /(cajas? de aire|neum[aá]tic|compresor|aire acondicionado|refrigeraci|c[aá]mara de fr[ií]o|chiller|soplador|hidr[aá]ulic|caldera)/i;
@@ -155,7 +188,7 @@ const RX_TU = new RegExp(`\\b(${VERBOS_TU})te\\b`, 'gi');
 // Quita la frase que solo repite lo que dijo el cliente ("Entiendo que necesita…", "Tengo claro: …") si queda contenido útil
 function quitarParafraseo(t) {
   const txt = String(t || '');
-  const limpio = txt.replace(/(^|[.!?]\s+)((?:Perfecto|Entendido|Bien|Ok)[,.]?\s*)?(?:entiendo que (?:usted )?(?:necesita|requiere|busca|quiere)|tengo claro[:,]|lo que (?:usted )?necesita es)[^.!?\n]*[.!]\s*/i, (m, pre) => pre);
+  const limpio = txt.replace(/(^|[.!?]\s+)((?:Perfecto|Entendido|Bien|Ok)[,.]?\s*)?(?:entiendo que (?:usted )?(?:necesita|requiere|busca|quiere)|tengo claro[:,]|tengo anotad[oa][:,]|lo que (?:usted )?necesita es)[^.!?\n]*[.!]\s*/i, (m, pre) => pre);
   return limpio.trim().length >= 20 ? limpio.trim() : txt;
 }
 // No prometer fechas de visita ni modalidades que Christian no confirmó
