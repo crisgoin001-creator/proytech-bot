@@ -42,6 +42,17 @@ async function listarAdjuntos(dias = 3) {
   }
   return out;
 }
+async function guardarFicha(tel, ficha) {
+  if (!storage) return false;
+  await asegurarBucket();
+  try { await storage.post(`/object/adjuntos/fichas/${encodeURIComponent(tel)}.json`, Buffer.from(JSON.stringify(ficha)), { headers: { 'Content-Type': 'application/json', 'x-upsert': 'true' } }); return true; }
+  catch (e) { console.error('Guardar ficha:', JSON.stringify(e.response?.data || e.message).slice(0, 200)); return false; }
+}
+async function cargarFicha(tel) {
+  if (!storage) return null;
+  try { const r = await storage.get(`/object/adjuntos/fichas/${encodeURIComponent(tel)}.json`, { responseType: 'json' }); return typeof r.data === 'string' ? JSON.parse(r.data) : r.data; }
+  catch { return null; }
+}
 async function bajarAdjunto(ruta) {
   const r = await storage.get(`/object/adjuntos/${encPath(ruta)}`, { responseType: 'arraybuffer' });
   return { buf: Buffer.from(r.data), mime: r.headers['content-type'] };
@@ -54,7 +65,7 @@ async function q(fn, def = null) {
 const iso = ms => (ms ? new Date(ms).toISOString() : null);
 
 module.exports = {
-  activo, subirAdjunto, listarAdjuntos, bajarAdjunto, estadoStorage: () => ({ bucketListo, ultimoErrorStorage }),
+  activo, subirAdjunto, listarAdjuntos, bajarAdjunto, guardarFicha, cargarFicha, estadoStorage: () => ({ bucketListo, ultimoErrorStorage }),
   cargarLead: tel => q(async () => (await api.get('/leads', { params: { tel: `eq.${tel}`, select: '*' } })).data[0] || null),
   guardarLead: s => q(() => api.post('/leads', {
     tel: s.tel, nombre: s.nombre, linea: s.linea, origen: s.origen, etapa: s.etapa, resumen: s.resumen || null,

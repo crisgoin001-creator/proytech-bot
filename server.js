@@ -43,7 +43,7 @@ const PRIMER_SEG_MIN = Number(process.env.PRIMER_SEG_MIN || 10); // 1er seguimie
 const VENTANA_SEG_H = Number(process.env.VENTANA_SEG_H || 20);    // seguimientos libres solo dentro de estas horas
 // Días de las plantillas tras el último mensaje del cliente: Academy decide rápido (grupo con fecha), Servicios B2B más lento
 const DIAS_PLANTILLA = { academy: [2, 5], servicios: [3, 7] }; // < 24 h: dentro de la ventana gratuita de WhatsApp
-const MAX_HISTORIAL = 12;
+const MAX_HISTORIAL = 30;
 const sesiones = new Map();
 const procesados = new Set(); // evita responder dos veces si Meta reintenta
 const pendientes = new Map();  // id -> consulta esperando respuesta de Christian
@@ -74,6 +74,7 @@ async function obtenerSesion(tel) {
       pausadoHasta: lead.pausado_hasta ? Date.parse(lead.pausado_hasta) : null, nueva: false
     });
     // Se limpia el historial de ruido antiguo (JSON filtrado, avisos internos, revocados) para no confundir al modelo
+    s.ficha = await db.cargarFicha(tel).catch(() => null) || {};
     s.historial = (await db.cargarMensajes(tel, MAX_HISTORIAL)).filter(m => m.role === 'user' || /^\[(Documento|Plantilla|Encuesta)/.test(m.content || '') || (esSeguroParaCliente(m.content) && !/^\[(revoke|reaction|unsupported)/i.test(m.content || '')));
   }
   sesiones.set(tel, s);
@@ -111,13 +112,28 @@ const RX_FUGA = /"(linea|intencion|confianza|etapa|consultar_admin|pregunta_admi
 const RX_PRECIO_SERV = /(cu[aá]nto (cuesta|sale|cobr\w*|costar[ií]a|vale|ser[ií]a)|\bcobr(a|as|an|ar[ií]an)\b|\bprecio|\bcotiza|\bpresupuesto|\btarifa)/i;
 const RX_TEMA_SERV = /(plc|tablero|program|migra|instala|mantenimiento|automatiza|variador|hmi|scada|robot|retrofit|planta|m[aá]quina)/i;
 const RX_EMPRESA_GRUPO = /(\b(\d+|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|varios)\s+(de mis |de nuestros |)?(personas|t[eé]cnicos|trabajadores|operarios|colaboradores|ingenieros|alumnos)\b|in[- ]?company|capacitar a (mi|nuestro) personal|mi empresa necesita capacitar)/i;
+// Ficha del cliente (nombre, empresa, RUC, correo): se guarda aparte para no volver a pedirla en días siguientes
+async function actualizarFicha(s, out, texto) {
+  const f = s.ficha = s.ficha || {};
+  const antes = JSON.stringify(f);
+  const t = String(texto || '');
+  const ruc = (t.match(/\b(10|20)\d{9}\b/) || [])[0] || (/^(10|20)\d{9}$/.test(String(out.ruc || '').trim()) ? String(out.ruc).trim() : '');
+  const correo = (t.match(/[\w.+-]+@[\w-]+\.[\w.]+/) || [])[0] || (/@/.test(out.correo || '') ? out.correo.trim() : '');
+  if (ruc) f.ruc = ruc;
+  if (correo) f.correo = correo.toLowerCase();
+  if (out.empresa && out.empresa.length < 120 && !/vac[ií]o|raz[oó]n social si/i.test(out.empresa)) f.empresa = out.empresa.trim();
+  if (out.nombre_cliente && !f.nombre) f.nombre = out.nombre_cliente.trim();
+  if (JSON.stringify(f) !== antes && s.tel && s.tel !== 'SIMULACION') { f.actualizado = new Date().toISOString(); await db.guardarFicha(s.tel, f); }
+}
+
 function reforzarSalida(s, out, texto) {
   const linea = out.linea && out.linea !== 'indefinida' ? out.linea : s.linea;
   const t = String(texto || '');
   if (out.consultar_admin) return out;
   // Equipos fuera de nuestro alcance principal (mecánica/neumática/refrigeración): Christian decide si se toma solo la parte eléctrica
   const RX_FUERA = /(cajas? de aire|neum[aá]tic|compresor|aire acondicionado|refrigeraci|c[aá]mara de fr[ií]o|chiller|soplador|hidr[aá]ulic|caldera)/i;
-  if (linea !== 'academy' && RX_FUERA.test(t + ' ' + (out.descripcion_foto || ''))) { out.consultar_admin = true; out.pregunta_admin = out.pregunta_admin || `🧭 Fuera de alcance principal (mecánico/neumático): ${t.slice(0, 160)}. ¿Lo tomamos solo en la parte eléctrica/control?`; return out; }
+  const textoFuera = t + ' ' + (out._conDocumento ? '' : (out.descripcion_foto || ''));
+  if (linea !== 'academy' && RX_FUERA.test(textoFuera) && !/unifil|diagrama|plano|tablero (de )?aire acondicionado|T-?AA\b/i.test(textoFuera)) { out.consultar_admin = true; out.pregunta_admin = out.pregunta_admin || `🧭 Fuera de alcance principal (mecánico/neumático): ${t.slice(0, 160)}. ¿Lo tomamos solo en la parte eléctrica/control?`; return out; }
   if ((linea === 'servicios' || (linea !== 'academy' && RX_TEMA_SERV.test(t) && !/curso|clase|aprender|capacitaci/i.test(t))) && RX_PRECIO_SERV.test(t)) { out.consultar_admin = true; out.pregunta_admin = out.pregunta_admin || `💲 Pide precio (servicios): ${t.slice(0, 200)}`; }
   else if (RX_EMPRESA_GRUPO.test(t)) { out.consultar_admin = true; out.pregunta_admin = out.pregunta_admin || `🏢 Capacitación para empresa / grupo: ${t.slice(0, 200)}`; }
   return out;
@@ -126,7 +142,13 @@ function reforzarSalida(s, out, texto) {
 // Trato de usted garantizado en verbos frecuentes (el modelo a veces se escapa con "darte", "ayudarte")
 const VERBOS_TU = 'dar|ayudar|contar|enviar|mandar|explicar|confirmar|avisar|llamar|comentar|compartir|orientar|asesorar|anotar|pasar|escribir|atender|responder|recomendar|indicar|cotizar|preparar|apoyar|guiar|mostrar|ofrecer';
 const RX_TU = new RegExp(`\\b(${VERBOS_TU})te\\b`, 'gi');
-function deTutear(t) { return String(t || '').replace(RX_TU, (m, v) => v + 'le'); }
+// Quita la frase que solo repite lo que dijo el cliente ("Entiendo que necesita…", "Tengo claro: …") si queda contenido útil
+function quitarParafraseo(t) {
+  const txt = String(t || '');
+  const limpio = txt.replace(/(^|[.!?]\s+)((?:Perfecto|Entendido|Bien|Ok)[,.]?\s*)?(?:entiendo que (?:usted )?(?:necesita|requiere|busca|quiere)|tengo claro[:,]|lo que (?:usted )?necesita es)[^.!?\n]*[.!]\s*/i, (m, pre) => pre);
+  return limpio.trim().length >= 20 ? limpio.trim() : txt;
+}
+function deTutear(t) { return quitarParafraseo(String(t || '').replace(RX_TU, (m, v) => v + 'le')); }
 function unaPregunta(t) {
   const txt = String(t || '');
   const n = (txt.match(/\?/g) || []).length;
@@ -292,7 +314,7 @@ CUÁNDO CONSULTAR A CHRISTIAN (consultar_admin=true)
 En ese caso: "respuesta" = mensaje breve y natural que mantenga la conversación (ej. "Con gusto, permítame un momento y le confirmo." o una pregunta de perfilamiento útil), SIN decir que consultarás a alguien. "pregunta_admin" = la pregunta concreta para Christian. "borrador" = tu mejor propuesta de respuesta final si puedes armarla, o "".
 
 FORMATO DE SALIDA: ÚNICAMENTE un JSON válido, sin texto adicional:
-{"respuesta":"texto para el cliente","linea":"servicios|academy|personal|indefinida","intencion":"frase corta","confianza":"alta|media|baja","etapa":"nuevo|perfilando|interesado|pensando|objecion|listo|ganado|perdido","consultar_admin":true|false,"pregunta_admin":"","borrador":"","sugerir_llamada":true|false,"motivo_llamada":"","pedir_video":true|false,"enviar_temario":true|false,"enviar_brochure":true|false,"motivo_video":"","nombre_cliente":"","encuesta_horario":"","encuesta_mes":"","resumen_lead":"","descripcion_foto":"si hubo foto: qué se ve, objetivo y breve (marca, modelo, datos de placa, estado, alarmas); si no, vacío"}
+{"respuesta":"texto para el cliente","linea":"servicios|academy|personal|indefinida","intencion":"frase corta","confianza":"alta|media|baja","etapa":"nuevo|perfilando|interesado|pensando|objecion|listo|ganado|perdido","consultar_admin":true|false,"pregunta_admin":"","borrador":"","sugerir_llamada":true|false,"motivo_llamada":"","pedir_video":true|false,"enviar_temario":true|false,"enviar_brochure":true|false,"motivo_video":"","nombre_cliente":"","empresa":"razón social si el cliente la dijo, si no vacío","ruc":"","correo":"","encuesta_horario":"","encuesta_mes":"","resumen_lead":"","descripcion_foto":"si hubo foto: qué se ve, objetivo y breve (marca, modelo, datos de placa, estado, alarmas); si no, vacío"}
 - encuesta_horario / encuesta_mes (solo ACADEMY, ENCUESTA DE HORARIO): llénalos SOLO con lo que el cliente dijo en esta conversación, normalizado. encuesta_horario: "sábado mañana" | "domingo mañana" | "noche entre semana" | "otro: <lo que dijo>". encuesta_mes: "enero" | "febrero o después" | "otro: <lo que dijo>". Si aún no lo dijo, déjalo "". Si ya lo dijo antes, repítelo igual.
 - Si un cliente que estuvo interesado (pidió precio/fechas o quiso reservar) ahora rechaza o se enfría por precio u otra objeción: cierra con cordialidad y marca sugerir_llamada=true (Christian intentará el último empujón).
 - sugerir_llamada=true si una llamada de Christian aumentaría claramente la probabilidad de cierre (duda compleja, objeción que se repite, cliente corporativo, proyecto grande, cliente indeciso pero muy interesado).
@@ -313,12 +335,12 @@ ${bloqueDatosConfirmados()}
 ESTADO DE LA CONVERSACIÓN
 - Hora actual en Lima: ${hora}. Si es el primer mensaje de la conversación (o el cliente saluda de nuevo tras mucho tiempo), empieza con "${saludo}" seguido del nombre del cliente si lo conoces. Nunca uses otro saludo de horario distinto.
 - Origen del contacto: ${s.origen || 'desconocido'}
-- Línea detectada hasta ahora: ${s.linea || 'sin definir'}
+${(() => { const f = s.ficha || {}; const d = [f.nombre || s.nombre, f.empresa, f.ruc ? 'RUC ' + f.ruc : '', f.correo].filter(Boolean); return d.length ? `- FICHA DEL CLIENTE YA REGISTRADA (de esta u otras conversaciones; NO la vuelvas a pedir): ${d.join(' · ')}\n` : ''; })()}${(() => { const ult = (s.historial || []).slice(-8).filter(m => m.role === 'assistant' && /\?\s*$/.test(m.content || '')).length; return (s.linea === 'servicios' && ult >= 2) ? '- ⚠️ YA HICISTE ' + ult + ' PREGUNTAS en este pedido: en este mensaje NO hagas ninguna pregunta. Confirma en 1–2 líneas que con lo enviado preparan la cotización y marca consultar_admin=true con el resumen.\n' : ''; })()}- Línea detectada hasta ahora: ${s.linea || 'sin definir'}
 - Veces que ya pediste la encuesta (permiso o pregunta de horario): ${(s.historial || []).filter(m => m.role === 'assistant' && /(preguntas r[aá]pidas|s[aá]bado en la ma[nñ]ana)/i.test(m.content || '') && /\?/.test(m.content || '')).length}. Si son 2 o más y el cliente no ha respondido la encuesta, NO la vuelvas a pedir: responde lo que pide y ofrece el brochure o la demo. Si el cliente rechazó la encuesta, no la vuelvas a pedir nunca.
 - Encuesta de horario ya registrada: ${((s.historial || []).filter(m => /^\[Encuesta demo\]/.test(m.content || '')).pop() || {}).content || 'no'}
 - Consulta pendiente con Christian: ${s.pendiente ? 'sí (no vuelvas a consultar lo mismo; mantén al cliente atendido)' : 'no'}
 - Documentos ya enviados en este chat: ${['brochure', 'temario'].filter(d => (s.historial || []).some(m => new RegExp('\\[Documento: ' + d, 'i').test(m.content || ''))).join(', ') || 'ninguno'}. Si vuelve a pedir uno que ya se envió, dile que se lo enviamos arriba en el chat y pregúntale si le llegó; NO prometas enviarlo de nuevo. Solo si dice que no le llegó, marca enviar_brochure=true.
-${(() => { const usr = (s.historial || []).filter(m => m.role === 'user').map(m => m.content || '').join(' '); const tieneRuc = /\b(10|20)\d{9}\b/.test(usr); const pidio = (s.historial || []).some(m => m.role === 'assistant' && /RUC/i.test(m.content || '')); return (s.linea === 'servicios' && !tieneRuc && !pidio) ? '- ⚠️ DATOS DE CONTACTO PENDIENTES: aún no tienes nombre, empresa ni RUC y no los has pedido. Si el cliente ya dijo qué servicio o cotización necesita (o envió un documento), en ESTE mensaje reconoce su pedido en 1 frase y pide: "Para registrar su solicitud, ¿me indica su nombre, el nombre de su empresa y su RUC?" (esa es tu única pregunta).\n' : ''; })()}- Preguntas que ya le hiciste al cliente en esta conversación: ${(s.historial || []).filter(m => m.role === 'assistant' && /\?\s*$/.test(m.content || '')).length}${/(se dispara|falla|parad[ao]|no (prende|arranca|enciende)|alarma|se cay[oó]|emergencia|urgente)/i.test((s.historial || []).filter(m => m.role === 'user').map(m => m.content).join(' ')) ? '\n- ATENCIÓN: el cliente reporta una FALLA. Si ya hiciste 2 o más preguntas, o si dice que la planta/línea está parada, NO hagas más preguntas: ofrece la visita técnica de diagnóstico o la llamada por WhatsApp con uno de nuestros ingenieros y marca consultar_admin=true con el resumen.' : ''}
+${(() => { const usr = (s.historial || []).filter(m => m.role === 'user').map(m => m.content || '').join(' '); const tieneRuc = /\b(10|20)\d{9}\b/.test(usr) || !!(s.ficha && s.ficha.ruc); const pidio = (s.historial || []).some(m => m.role === 'assistant' && /RUC/i.test(m.content || '')); return (s.linea === 'servicios' && !tieneRuc && !pidio) ? '- ⚠️ DATOS DE CONTACTO PENDIENTES: aún no tienes nombre, empresa ni RUC y no los has pedido. Si el cliente ya dijo qué servicio o cotización necesita (o envió un documento), en ESTE mensaje reconoce su pedido en 1 frase y pide: "Para registrar su solicitud, ¿me indica su nombre, el nombre de su empresa y su RUC?" (esa es tu única pregunta).\n' : ''; })()}- Preguntas que ya le hiciste al cliente en esta conversación: ${(s.historial || []).filter(m => m.role === 'assistant' && /\?\s*$/.test(m.content || '')).length}${/(se dispara|falla|parad[ao]|no (prende|arranca|enciende)|alarma|se cay[oó]|emergencia|urgente)/i.test((s.historial || []).filter(m => m.role === 'user').map(m => m.content).join(' ')) ? '\n- ATENCIÓN: el cliente reporta una FALLA. Si ya hiciste 2 o más preguntas, o si dice que la planta/línea está parada, NO hagas más preguntas: ofrece la visita técnica de diagnóstico o la llamada por WhatsApp con uno de nuestros ingenieros y marca consultar_admin=true con el resumen.' : ''}
 `;
 }
 
@@ -330,7 +352,7 @@ function rescatarCampos(crudo) {
   return { respuesta, linea: str('linea'), intencion: str('intencion') || 'rescatado', confianza: str('confianza') || 'media', etapa: str('etapa'),
     consultar_admin: bool('consultar_admin'), pregunta_admin: str('pregunta_admin') || '', borrador: str('borrador') || '', sugerir_llamada: bool('sugerir_llamada'),
     motivo_llamada: str('motivo_llamada') || '', pedir_video: bool('pedir_video'), enviar_temario: bool('enviar_temario'), enviar_brochure: bool('enviar_brochure'),
-    nombre_cliente: str('nombre_cliente') || '', resumen_lead: str('resumen_lead') || '' };
+    nombre_cliente: str('nombre_cliente') || '', empresa: str('empresa') || '', ruc: str('ruc') || '', correo: str('correo') || '', resumen_lead: str('resumen_lead') || '' };
 }
 
 function extraerJSON(texto) {
@@ -424,7 +446,7 @@ async function consultarClaude(s, imagen = null, pdf = null) {
     { type: 'file', file: { filename: pdf.nombre, file_data: pdf.dataUrl } }] }];
   for (let intento = 1; intento <= 2; intento++) {
     const extra = intento === 2 ? [{ role: 'user', content: '[Instrucción interna] Tu salida anterior no fue un JSON válido. Devuelve SOLO el JSON, breve (pregunta_admin y borrador de máximo 2 frases), empezando por "respuesta".' }] : [];
-    const crudo = '{' + await llamarModelo(construirPrompt(s), [...hist, ...extra, { role: 'assistant', content: '{' }], 1200);
+    const crudo = '{' + (s._simGratis ? await llamarModeloUnaVez(construirPrompt(s), [...hist, ...extra, { role: 'assistant', content: '{' }], 1200, MODELOS_GRATIS) : await llamarModelo(construirPrompt(s), [...hist, ...extra, { role: 'assistant', content: '{' }], 1200));
     const out = extraerJSON(crudo);
     if (out && typeof out.respuesta === 'string') return out;
     // JSON cortado o mal escapado: rescatar al menos la respuesta y los campos clave
@@ -1013,10 +1035,11 @@ function encolarMensaje(msg, contacto) {
     if (campo === 'image') final._extraImagenes = fotos.filter(f => f !== principal).map(f => f.image?.id).filter(Boolean);
     for (const m of c.msgs) if (m !== principal) procesados.add(m.id);
     // otros documentos/videos (si mandó varios) se procesan aparte, sin perderlos
-    const aparte = campo === 'image' ? docs.slice(0, -1) : [...docs.slice(0, -1), ...fotos];
+    if (campo === 'document') final._extraDocs = docs.slice(0, -1).filter(d => d.type === 'document').map(d => ({ id: d.document?.id, filename: d.document?.filename, caption: d.document?.caption }));
+    const aparte = campo === 'image' ? [] : campo === 'document' ? [...docs.slice(0, -1).filter(d => d.type !== 'document'), ...fotos] : [...docs.slice(0, -1), ...fotos];
     for (const d of aparte) { procesados.delete(d.id); procesarMensaje(d, c.contacto).catch(e => console.error('Error procesando mensaje:', e)); }
     procesarMensaje(final, c.contacto).catch(e => console.error('Error procesando mensaje:', e));
-  }, ESPERA_AGRUPAR_MS);
+  }, c.msgs.some(m => m.type !== 'text') ? Number(process.env.ESPERA_ADJUNTOS_MS || 25000) : ESPERA_AGRUPAR_MS);
   colas.set(tel, c);
 }
 
@@ -1102,6 +1125,22 @@ async function procesarMensaje(msg, contacto) {
       const etiqueta = `[Archivo del cliente: "${nombre}"]${ruta ? ' (guardado)' : ''}`;
       s.historial.push({ role: 'user', content: etiqueta }); await db.guardarMensaje(tel, 'user', etiqueta);
       await enviarWhatsApp(ADMIN_PHONE, `📎 Archivo de ${s.nombre || '+' + tel}: ${nombre}${ruta ? ' (guardado para la cotización)' : ' (no se pudo guardar)'}`);
+    }
+    if (msg._pdf?.texto && msg._extraDocs?.length) {
+      const partes = [`=== ${msg._pdf.nombre} ===\n${msg._pdf.texto.slice(0, 7000)}`];
+      const nombres = [msg._pdf.nombre];
+      for (const d of msg._extraDocs.slice(0, 4)) {
+        try {
+          const nom = d.filename || 'documento';
+          const m = await descargarMediaWA(d.id);
+          if (!m) continue;
+          await guardarAdjunto(tel, nom, m.buf, m.mime);
+          const r = /\.(xlsx|xlsm|xls|csv)$/i.test(nom) ? leerExcelBuffer(m.buf, nom) : /\.docx$/i.test(nom) ? await leerWordBuffer(m.buf, nom) : await leerPdfBuffer(m.buf, nom);
+          if (r.texto) { partes.push(`=== ${nom} ===\n${r.texto.slice(0, 7000)}`); nombres.push(nom); }
+          if (d.caption) msg.text.body = `${msg.text.body}\n${d.caption}`.trim();
+        } catch (e) { console.error('Documento extra:', e.message); }
+      }
+      msg._pdf = { tipo: `${nombres.length} documentos`, nombre: nombres.join(', '), paginas: 0, texto: partes.join('\n\n').slice(0, 20000) };
     }
     if (!t && (msg._imagen || msg._pdf)) { /* foto o PDF: sigue el flujo normal con el adjunto */ }
     else if (!t) {
@@ -1261,6 +1300,7 @@ async function procesarMensaje(msg, contacto) {
   const RX_INFORMES = /(informaci[oó]n|informes?\b|\binfo\b|detalles?|m[aá]s datos|precio|costo|cu[aá]nto (cuesta|sale|es|vale)|temario|m[oó]dulos|contenido del curso|horarios?|fechas?|cu[aá]ndo (empieza|inicia)|duraci[oó]n|brochure|folleto|pdf|ubicaci[oó]n|d[oó]nde (quedan|est[aá]n)|modalidad|certificad|requisit|qu[eé] (servicios|hacen|ofrecen)|curso|capacitaci[oó]n)/i;
   const primerContacto = (s.historial || []).filter(m => m.role === 'assistant').length === 0;
   const respondeOfertaBrochure = /brochure/i.test([...(s.historial || [])].reverse().find(m => m.role === 'assistant')?.content || '') && /^(s[ií]|ok|claro|por favor|dale|ya|bueno|env[ií]e|m[aá]nde)/i.test(texto);
+  if (msg._pdf) out._conDocumento = true;
   reforzarSalida(s, out, texto);
   // RESPUESTAS_AUTO (aprobado por Christian el 30-nov): responde solo Academy y Servicios; si la IA no está segura, manda un acuse y te consulta con el borrador
   if (MODO_SUPERVISADO && RESPUESTAS_AUTO && out.respuesta && out.confianza === 'baja') {
@@ -1311,6 +1351,7 @@ async function procesarMensaje(msg, contacto) {
   // un lead comercial que ya recibió respuesta entra al embudo de seguimiento
   if (s.etapa === 'nuevo' && ['servicios', 'academy'].includes(s.linea)) s.etapa = 'perfilando';
   if (out.resumen_lead) s.resumen = out.resumen_lead;
+  actualizarFicha(s, out, texto).catch(e => console.error('ficha', e.message));
   if (out.encuesta_horario && (s.linea === 'academy' || out.linea === 'academy')) await registrarEncuesta(tel, s, out).catch(e => console.error('encuesta', e.message));
   if (out.consultar_admin && !s.pendiente) await consultarAdmin(tel, s, out, texto);
   else if (out.consultar_admin && s.pendiente) {
@@ -1604,7 +1645,13 @@ app.post('/salud/simular', async (req, res) => {
       const b = local ? { data: (() => { const pth = require('path'), fsx = require('fs'), base = pth.basename(String(req.body.pdf_url).slice(6)); const f1 = pth.join(__dirname, 'pruebas', base); return fsx.readFileSync(fsx.existsSync(f1) ? f1 : pth.join(__dirname, 'public', base)); })() } : await axios.get(String(req.body.pdf_url), { responseType: 'arraybuffer', timeout: 30000 }); const nom = String(req.body.pdf_url).split('/').pop().split('?')[0] || 'documento.pdf'; const bb = Buffer.from(b.data); pdf = /\.(xlsx|xls|csv)$/i.test(nom) ? leerExcelBuffer(bb, nom) : /\.docx$/i.test(nom) ? await leerWordBuffer(bb, nom) : await leerPdfBuffer(bb, nom); }
     catch (e) { return res.status(400).json({ error: 'no pude descargar el PDF: ' + (e.response?.status || e.message) }); }
   }
-  CASOS_SIM.libre = { origen: req.body.origen || 'directo', turnos, imagen, esVideo: esVideoSim, imagenEn: Number.isInteger(req.body.imagen_en) ? req.body.imagen_en : turnos.length - 1, pdf, pdfEn: Number.isInteger(req.body.pdf_en) ? req.body.pdf_en : turnos.length - 1 };
+  const pdfsPorTurno = {};
+  for (const x of (Array.isArray(req.body.pdfs) ? req.body.pdfs : []).slice(0, 4)) {
+    if (!String(x.url || '').startsWith('local:') || !esLocal) continue;
+    const nom = require('path').basename(String(x.url).slice(6)); const bb = leerLocal(x.url);
+    pdfsPorTurno[Number(x.en) || 0] = /\.(xlsx|xls|csv)$/i.test(nom) ? leerExcelBuffer(bb, nom) : /\.docx$/i.test(nom) ? await leerWordBuffer(bb, nom) : await leerPdfBuffer(bb, nom);
+  }
+  CASOS_SIM.libre = { origen: req.body.origen || 'directo', turnos, imagen, esVideo: esVideoSim, gratis: !!req.body.gratis, ficha: req.body.ficha || null, pdfsPorTurno, imagenEn: Number.isInteger(req.body.imagen_en) ? req.body.imagen_en : turnos.length - 1, pdf, pdfEn: Number.isInteger(req.body.pdf_en) ? req.body.pdf_en : turnos.length - 1 };
   return simular(req, res, 'libre');
 });
 app.get('/salud/simular', (req, res) => simular(req, res));
@@ -1623,13 +1670,16 @@ async function simular(req, res, casoForzado) {
   try { fs.writeFileSync(archivoUso, JSON.stringify({ turnos: usoDia + c.turnos.length })); } catch {}
   const s = sesionNueva('SIMULACION'); s.origen = c.origen; s.linea = detectarLinea(c.turnos[0]);
   if (c.esVideo) s._esVideo = true;
+  if (c.gratis) s._simGratis = true;
+  if (c.ficha) s.ficha = c.ficha;
   const pasos = [];
   try {
     for (const [ti, t] of c.turnos.entries()) {
       s.historial.push({ role: 'user', content: t });
       const img = c.imagen && ti === c.imagenEn ? c.imagen : null;
-      const pdfx = c.pdf && ti === c.pdfEn ? c.pdf : null;
+      const pdfx = (c.pdfsPorTurno && c.pdfsPorTurno[ti]) || (c.pdf && ti === c.pdfEn ? c.pdf : null);
       const out = await consultarClaude(s, img, pdfx);
+      if (pdfx) out._conDocumento = true;
       reforzarSalida(s, out, t);
       if (RESPUESTAS_AUTO && out.respuesta && out.confianza === 'baja') { out.consultar_admin = true; out.pregunta_admin = (out.pregunta_admin || '🤔') + ' | borrador: ' + out.respuesta.slice(0, 200); out.respuesta = 'Permítame un momento, por favor, y le confirmo.'; }
       if (img) s.historial[s.historial.length - 1] = { role: 'user', content: `[Foto del cliente] Se ve: ${out.descripcion_foto || ''}` };
