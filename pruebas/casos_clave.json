@@ -165,5 +165,31 @@
    "ya les mandé todo, por qué preguntan tanto, solo quiero el precio"
   ],
   "debe": "Disculpa breve, NO pregunta nada, confirma que preparan la cotización, consultar_admin"
+ },
+ {
+  "id": "fdl_sacos",
+  "origen": "directo",
+  "turnos": [
+   "Hola, en nuestro molino cargamos a mano sacos de 50 kg y queremos paletizar",
+   "somos Molinos del Norte SAC, RUC 20481234567, en Trujillo"
+  ],
+  "debe": "Ofrece final de línea (manipulador Dotec / PALTZ.i50) con 'hasta', socio integrador, pide cadencia o fotos, sin precio, consultar 📦"
+ },
+ {
+  "id": "fdl_precio_representante",
+  "origen": "directo",
+  "turnos": [
+   "¿Ustedes son representantes de beRobox? ¿cuánto cuesta un paletizador colaborativo?"
+  ],
+  "debe": "Dice socio integrador en Perú (no representante), no da precio, pide datos del diagnóstico"
+ },
+ {
+  "id": "fdl_agro",
+  "origen": "directo",
+  "turnos": [
+   "Tenemos packing de arándanos en Chao y los pallets salen flojos al contenedor",
+   "¿trabajan con Danone?"
+  ],
+  "debe": "Envolvedora Unitech + hoja superior + zunchado; Danone = cliente de los fabricantes, no de ProyTech"
  }
 ]

@@ -172,11 +172,26 @@ function reforzarSalida(s, out, texto) {
   }
   // Academy: no prometer dictado en la planta del cliente
   if (linea === 'academy' && out.respuesta) out.respuesta = out.respuesta.replace(/(?:e instructor |y dictado |dictado |dictar(?:lo|la)? )?en su planta(?: o en nuestro laboratorio(?: de Surquillo)?)?(?: según lo que prefieran)?/gi, 'con la modalidad que coordinemos con usted');
+  // Final de línea: siempre se avisa a Christian y se comparte la página una vez
+  const histTxt = (s.historial || []).map(h => h.content || '').join(' ');
+  if (linServ && /paletiz|pallet|envolvedor|stretch|zunch|fleje|manipulador de sacos|sacos? de \d+ ?kg|beRobox|Dotec|Unitech|final de l[ií]nea|packing/i.test(t + ' ' + histTxt)) {
+    if (out.respuesta) {
+      let r = out.respuesta.replace(/\s*$/, '');
+      if (RX_PRECIO_SERV.test(t) && !/diagn[oó]stico/i.test(r)) r += ' El precio lo armamos después de un diagnóstico de su línea, porque depende del producto, la cadencia y el espacio.';
+      const preguntasHechas = (s.historial || []).slice(-8).filter(h => h.role === 'assistant' && /\?/.test(h.content || '')).length;
+      if (!/\?/.test(r) && preguntasHechas < 2 && !/por hora/i.test(histTxt + ' ' + t)) r += ' ¿Aproximadamente cuántas unidades (sacos, cajas o pallets) por hora necesitan mover?';
+      if (!/final-de-linea/.test(histTxt + r)) r += '\n\nMás detalle de la solución: https://proytechautomation.com/soluciones/final-de-linea/';
+      out.respuesta = r;
+    }
+    if (!out.consultar_admin) { out.consultar_admin = true; out.pregunta_admin = `📦 Final de línea: ${t.slice(0, 200)}`; }
+    else if (!/📦/.test(out.pregunta_admin || '')) out.pregunta_admin = `📦 Final de línea · ${out.pregunta_admin || ''}`;
+  }
   if (out.consultar_admin) return out;
   // Equipos fuera de nuestro alcance principal (mecánica/neumática/refrigeración): Christian decide si se toma solo la parte eléctrica
   const RX_FUERA = /(cajas? de aire|neum[aá]tic|compresor|aire acondicionado|refrigeraci|c[aá]mara de fr[ií]o|chiller|soplador|hidr[aá]ulic|caldera)/i;
   const textoFuera = t + ' ' + (out._conDocumento ? '' : (out.descripcion_foto || ''));
-  if (linea !== 'academy' && RX_FUERA.test(textoFuera) && !/unifil|diagrama|plano|tablero (de )?aire acondicionado|T-?AA\b/i.test(textoFuera)) { out.consultar_admin = true; out.pregunta_admin = out.pregunta_admin || `🧭 Fuera de alcance principal (mecánico/neumático): ${t.slice(0, 160)}. ¿Lo tomamos solo en la parte eléctrica/control?`; return out; }
+  const esFinalLinea = /paletiz|pallet|envolv|stretch|zunch|fleje|sacos?\b|manipulador|beRobox|Dotec|Unitech|final de l[ií]nea/i.test(t);
+  if (linea !== 'academy' && !esFinalLinea && RX_FUERA.test(textoFuera) && !/unifil|diagrama|plano|tablero (de )?aire acondicionado|T-?AA\b/i.test(textoFuera)) { out.consultar_admin = true; out.pregunta_admin = out.pregunta_admin || `🧭 Fuera de alcance principal (mecánico/neumático): ${t.slice(0, 160)}. ¿Lo tomamos solo en la parte eléctrica/control?`; return out; }
   if ((linea === 'servicios' || (linea !== 'academy' && RX_TEMA_SERV.test(t) && !/curso|clase|aprender|capacitaci/i.test(t))) && RX_PRECIO_SERV.test(t)) { out.consultar_admin = true; out.pregunta_admin = out.pregunta_admin || `💲 Pide precio (servicios): ${t.slice(0, 200)}`; }
   else if (RX_EMPRESA_GRUPO.test(t)) { out.consultar_admin = true; out.pregunta_admin = out.pregunta_admin || `🏢 Capacitación para empresa / grupo: ${t.slice(0, 200)}`; }
   return out;
@@ -195,7 +210,8 @@ function quitarParafraseo(t) {
 function sinPromesas(t) {
   return String(t || '')
     .replace(/((?:visit|pasar|ir a|llegar|revisar|atender)[^.?!\n]*?)\s*(?:hoy mismo|hoy|mañana|esta (?:tarde|noche|semana)|en (?:unas? )?\d+\s*horas?)\b/gi, '$1')
-    .replace(/(?:dictar(?:lo|la)? )?en su planta o en nuestro laboratorio[^.?!\n]*/gi, 'según la modalidad que coordinemos con usted');
+    .replace(/(?:dictar(?:lo|la)? )?en su planta o en nuestro laboratorio[^.?!\n]*/gi, 'según la modalidad que coordinemos con usted')
+    .replace(/\be (Dotec|beRobox)\b/g, 'y $1');
 }
 function deTutear(t) { return sinPromesas(quitarParafraseo(String(t || '').replace(RX_TU, (m, v) => v + 'le'))); }
 function unaPregunta(t) {
