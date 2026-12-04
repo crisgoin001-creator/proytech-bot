@@ -130,16 +130,19 @@ async function actualizarFicha(s, out, texto) {
 function quitarPreguntaRepetida(s, resp) {
   const txt = String(resp || '');
   const norm = x => new Set(String(x).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9ñ ]/g, ' ').split(/\s+/).filter(w => w.length > 3 && !['para','como','esta','este','usted','nuestro','nuestra','cual','tiene','puede','preparar','propuesta','indica','cuenta'].includes(w)));
-  const previas = (s.historial || []).slice(-8).filter(h => h.role === 'assistant').map(h => (String(h.content || '').match(/[^.!?\n]*\?/g) || [])).flat().map(norm);
-  const rx = /[^.!?\n]*\?/g; let m;
+  const soloPreg = x => (String(x).match(/¿[^?¿]*\?/g) || String(x).match(/[^.!?\n]*\?/g) || []);
+  const previas = (s.historial || []).slice(-8).filter(h => h.role === 'assistant').map(h => soloPreg(h.content || '')).flat().map(norm);
+  const rx = /(?:¿[^?¿]*\?)|(?:[^.!?\n¿]+\?)/g; let m;
   while ((m = rx.exec(txt))) {
     const q = norm(m[0]);
     if (q.size < 3) continue;
     for (const pq of previas) {
       let comunes = 0; for (const w of q) if (pq.has(w)) comunes++;
       if (comunes / Math.min(q.size, pq.size || 1) >= 0.6) {
-        const base = txt.slice(0, m.index).trim();
-        return (base.length >= 15 ? base + ' ' : '') + 'Con lo que nos indicó, nuestro equipo avanza con la propuesta y le confirmamos por aquí.';
+        const ini = Math.max(txt.lastIndexOf('.', m.index), txt.lastIndexOf('!', m.index), txt.lastIndexOf('\n', m.index));
+        const base = txt.slice(0, ini + 1).trim();
+        const resto = txt.slice(m.index + m[0].length).match(/https?:\/\/\S+/);
+        return (base.length >= 15 ? base + ' ' : '') + 'Con lo que nos indicó, nuestro equipo avanza con la propuesta y le confirmamos por aquí.' + (resto ? '\n\nMás detalle de la solución: ' + resto[0] : '');
       }
     }
   }
@@ -163,7 +166,7 @@ function reforzarSalida(s, out, texto) {
   const linea = out.linea && out.linea !== 'indefinida' ? out.linea : s.linea;
   const t = String(texto || '');
   // Agente de ventas: en Servicios no se da soporte técnico por chat (datos duros los ve ingeniería)
-  const RX_SOPORTE = /\b(NORM_X|SCALE_X|bloque(s)? (de|FB|FC|OB)|funci[oó]n [A-Z_]{4,}|par[aá]metro \w*\d|configur(e|ar) el (par[aá]metro|bloque|variador)|escal(ar|ado) (el|la) (valor|se[nñ]al)|valores? (de )?\d{3,} a \d{3,}|resetee|reinicie el (PLC|variador)|mida (la )?tensi[oó]n|fuera del rango|no corresponde al rango|es normal que|significa que (el|la|su))\b/i;
+  const RX_SOPORTE = /\b(NORM_X|SCALE_X|bloque(s)? (de|FB|FC|OB)|funci[oó]n [A-Z_]{4,}|par[aá]metro \w*\d|configur(e|ar) el (par[aá]metro|bloque|variador)|escal(ar|ado) (el|la) (valor|se[nñ]al)|valores? (de )?\d{3,} a \d{3,}|resetee|reinicie el (PLC|variador)|mida (la )?tensi[oó]n|fuera del rango|no corresponde al rango|no est[aá] (?:bien |correctamente )?escalad[ao]s?|mal escalad[ao]s?|escala anal[oó]gica no|no est[aá] (?:bien |correctamente )?configurad[ao]s?|mal configurad[ao]s?|configurad[ao]s? incorrectamente|es normal que|significa que (el|la|su))\b/i;
   if (linea !== 'academy' && out.respuesta && RX_SOPORTE.test(out.respuesta)) {
     out.borrador = out.borrador || out.respuesta;
     out.respuesta = 'Lo revisamos con nuestros especialistas y le confirmamos por aquí.';
@@ -211,7 +214,9 @@ function sinPromesas(t) {
   return String(t || '')
     .replace(/((?:visit|pasar|ir a|llegar|revisar|atender)[^.?!\n]*?)\s*(?:hoy mismo|hoy|mañana|esta (?:tarde|noche|semana)|en (?:unas? )?\d+\s*horas?)\b/gi, '$1')
     .replace(/(?:dictar(?:lo|la)? )?en su planta o en nuestro laboratorio[^.?!\n]*/gi, 'según la modalidad que coordinemos con usted')
-    .replace(/\be (Dotec|beRobox)\b/g, 'y $1');
+    .replace(/\be (Dotec|beRobox)\b/g, 'y $1')
+    .replace(/(^|[.!?]\s+)Tenemos (?:amplia |mucha |bastante )?experiencia (?:en|con) [^.!?\n]*[.!]\s*/gi, '$1')
+    .replace(/(^|[.!?]\s+)[^.!?\n]*(?:donde m[aá]s trabajamos|es nuestra especialidad|somos l[ií]deres|hemos hecho muchos)[^.!?\n]*[.!]\s*/gi, '$1');
 }
 function deTutear(t) { return sinPromesas(quitarParafraseo(String(t || '').replace(RX_TU, (m, v) => v + 'le'))); }
 function unaPregunta(t) {
