@@ -130,7 +130,7 @@ async function actualizarFicha(s, out, texto) {
 // Evita repetir una pregunta que el bot ya hizo en los últimos mensajes (si se repite, se quita la pregunta)
 function quitarPreguntaRepetida(s, resp) {
   const txt = String(resp || '');
-  const norm = x => new Set(String(x).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9ñ ]/g, ' ').split(/\s+/).filter(w => w.length > 3 && !['para','como','esta','este','usted','nuestro','nuestra','cual','tiene','puede','preparar','propuesta','indica','cuenta'].includes(w)));
+  const norm = x => new Set(String(x).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9ñ ]/g, ' ').split(/\s+/).filter(w => w.length > 3 && !['para','como','esta','este','usted','nuestro','nuestra','cual','tiene','puede','preparar','propuesta','indica','cuenta','gustaria','saber'].includes(w)).map(w => w.slice(0, 5))); // raíz de 5 letras: envasa/envasan, aproximadamente/aproximada
   const soloPreg = x => (String(x).match(/¿[^?¿]*\?/g) || String(x).match(/[^.!?\n]*\?/g) || []);
   const previas = (s.historial || []).slice(-8).filter(h => h.role === 'assistant').map(h => soloPreg(h.content || '')).flat().map(norm);
   const rx = /(?:¿[^?¿]*\?)|(?:[^.!?\n¿]+\?)/g; let m;
@@ -153,6 +153,8 @@ function quitarPreguntaRepetida(s, resp) {
 function reforzarSalida(s, out, texto) {
   const linServ = !['academy', 'personal'].includes((out.linea && out.linea !== 'indefinida') ? out.linea : (s.linea || ''));
   if (out.respuesta && linServ) out.respuesta = quitarPreguntaRepetida(s, out.respuesta);
+  // Documento recibido: se confirma la recepción SIN enumerar su contenido técnico (motores, HP, tensiones...)
+  if (out.respuesta && linServ) out.respuesta = out.respuesta.replace(/(^|\n)([^.\n]*recib[^.:\n]*?)\s*:\s[^\n]*?\d+(?:[.,]\d+)?\s*(?:HP|kW|V|A|kVA)\b[^\n]*?\.(?=\s|$)/i, (m0, a, b) => a + b.trim() + '.');
   // Tope de preguntas en Servicios: con 2 o más preguntas en los últimos mensajes, no se pregunta más
   if (out.respuesta && linServ && !/curso|academy|clase demo/i.test(out.respuesta)) {
     const hechas = (s.historial || []).slice(-8).filter(h => h.role === 'assistant' && /\?/.test(h.content || '')).length;
@@ -217,7 +219,7 @@ function sinPromesas(t) {
     .replace(/(?:dictar(?:lo|la)? )?en su planta o en nuestro laboratorio[^.?!\n]*/gi, 'según la modalidad que coordinemos con usted')
     .replace(/\be (Dotec|beRobox)\b/g, 'y $1')
     .replace(/(^|[.!?]\s+)Tenemos (?:amplia |mucha |bastante )?experiencia (?:en|con) [^.!?\n]*[.!]\s*/gi, '$1')
-    .replace(/(^|[.!?]\s+)[^.!?\n]*(?:donde m[aá]s trabajamos|es nuestra especialidad|somos l[ií]deres|hemos hecho muchos)[^.!?\n]*[.!]\s*/gi, '$1');
+    .replace(/(^|[.!?]\s+)[^.!?\n]*(?:donde m[aá]s trabajamos|tenemos (amplia |buena )?cobertura|zona norte donde|es nuestra especialidad|somos l[ií]deres|hemos hecho muchos)[^.!?\n]*[.!]\s*/gi, '$1');
 }
 function deTutear(t) { return sinPromesas(quitarParafraseo(String(t || '').replace(RX_TU, (m, v) => v + 'le'))); }
 function unaPregunta(t) {
