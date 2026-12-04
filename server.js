@@ -153,6 +153,9 @@ function quitarPreguntaRepetida(s, resp) {
 function reforzarSalida(s, out, texto) {
   const linServ = !['academy', 'personal'].includes((out.linea && out.linea !== 'indefinida') ? out.linea : (s.linea || ''));
   if (out.respuesta && linServ) out.respuesta = quitarPreguntaRepetida(s, out.respuesta);
+  // No suponer datos que el cliente no dio ("con esa cadencia…" cuando nunca dijo cuántos por hora)
+  if (out.respuesta && linServ && !/\d+\s*(sacos|cajas|pallets|unidades|envases|bolsas|botellas)?\s*(por|\/|x)\s*(hora|h|min)/i.test((s.historial || []).filter(h => h.role === 'user').map(h => h.content).join(' ') + ' ' + texto))
+    out.respuesta = out.respuesta.replace(/\b(?:con|para) esa cadencia[^,.]*,\s*([a-záéíóúñ])/gi, (m0, c) => c.toUpperCase());
   // Documento recibido: se confirma la recepción SIN enumerar su contenido técnico (motores, HP, tensiones...)
   if (out.respuesta && linServ) out.respuesta = out.respuesta.replace(/(^|\n)([^.\n]*recib[^.:\n]*?)\s*:\s[^\n]*?\d+(?:[.,]\d+)?\s*(?:HP|kW|V|A|kVA)\b[^\n]*?\.(?=\s|$)/i, (m0, a, b) => a + b.trim() + '.');
   // Tope de preguntas en Servicios: con 2 o más preguntas en los últimos mensajes, no se pregunta más
