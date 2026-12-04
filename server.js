@@ -7,6 +7,7 @@ const CONOCIMIENTO = require('./conocimiento');
 const db = require('./db');
 const cal = require('./calendario');
 const correo = require('./correo');
+const SEG = require('./seguimiento');
 
 // ---------- Configuración (variables de entorno en Render) ----------
 const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY;
@@ -386,7 +387,7 @@ CUÁNDO CONSULTAR A CHRISTIAN (consultar_admin=true)
 En ese caso: "respuesta" = mensaje breve y natural que mantenga la conversación (ej. "Con gusto, permítame un momento y le confirmo." o una pregunta de perfilamiento útil), SIN decir que consultarás a alguien. "pregunta_admin" = la pregunta concreta para Christian. "borrador" = tu mejor propuesta de respuesta final si puedes armarla, o "".
 
 FORMATO DE SALIDA: ÚNICAMENTE un JSON válido, sin texto adicional:
-{"respuesta":"texto para el cliente","linea":"servicios|academy|personal|indefinida","intencion":"frase corta","confianza":"alta|media|baja","etapa":"nuevo|perfilando|interesado|pensando|objecion|listo|ganado|perdido","consultar_admin":true|false,"pregunta_admin":"","borrador":"","sugerir_llamada":true|false,"motivo_llamada":"","pedir_video":true|false,"enviar_temario":true|false,"enviar_brochure":true|false,"motivo_video":"","nombre_cliente":"","empresa":"razón social si el cliente la dijo, si no vacío","ruc":"","correo":"","encuesta_horario":"","encuesta_mes":"","resumen_lead":"","descripcion_foto":"si hubo foto: qué se ve, objetivo y breve (marca, modelo, datos de placa, estado, alarmas); si no, vacío"}
+{"respuesta":"texto para el cliente","linea":"servicios|academy|personal|indefinida","intencion":"frase corta","confianza":"alta|media|baja","etapa":"nuevo|perfilando|interesado|pensando|objecion|listo|perdido","consultar_admin":true|false,"pregunta_admin":"","borrador":"","sugerir_llamada":true|false,"motivo_llamada":"","pedir_video":true|false,"enviar_temario":true|false,"enviar_brochure":true|false,"motivo_video":"","nombre_cliente":"","empresa":"razón social si el cliente la dijo, si no vacío","ruc":"","correo":"","encuesta_horario":"","encuesta_mes":"","resumen_lead":"","descripcion_foto":"si hubo foto: qué se ve, objetivo y breve (marca, modelo, datos de placa, estado, alarmas); si no, vacío"}
 - encuesta_horario / encuesta_mes (solo ACADEMY, ENCUESTA DE HORARIO): llénalos SOLO con lo que el cliente dijo en esta conversación, normalizado. encuesta_horario: "sábado mañana" | "domingo mañana" | "noche entre semana" | "otro: <lo que dijo>". encuesta_mes: "enero" | "febrero o después" | "otro: <lo que dijo>". Si aún no lo dijo, déjalo "". Si ya lo dijo antes, repítelo igual.
 - Si un cliente que estuvo interesado (pidió precio/fechas o quiso reservar) ahora rechaza o se enfría por precio u otra objeción: cierra con cordialidad y marca sugerir_llamada=true (Christian intentará el último empujón).
 - sugerir_llamada=true si una llamada de Christian aumentaría claramente la probabilidad de cierre (duda compleja, objeción que se repite, cliente corporativo, proyecto grande, cliente indeciso pero muy interesado).
@@ -630,7 +631,7 @@ async function enviarWhatsApp(to, body) {
   }
 }
 
-const AYUDA_ADMIN = 'Comandos:\n• /status — resumen del negocio\n• /saldo — saldo de la IA\n• /responder 51XXXXXXXXX — el bot responde ahora un mensaje que quedó sin respuesta\n• /info 51XXXXXXXXX — enviar detalle técnico + brochure de Academy\n• /checklist 51XXXXXXXXX — enviar el checklist \"Antes de energizar\"\n• /encuesta — resultados de la encuesta de horario (demo)\n• /reporte — dejar ahora el reporte Academy en el correo (para Claude)\n• /ultimoscupos [fecha] — campaña últimos cupos (vista previa)\n• /agenda [días] — eventos agendados\n• /vencimientos — plazos próximos 30 días\n• /correo [horas] — revisar correo ahora\n• /libres — horarios disponibles\n• /agendar 51XXXXXXXXX AAAA-MM-DD HH:MM [min] título\n• /pendientes · /leads · /datos\n• /r 51XXXXXXXXX texto · /bot 51XXXXXXXXX';
+const AYUDA_ADMIN = 'Comandos:\n• /status — resumen del negocio\n• /saldo — saldo de la IA\n• /responder 51XXXXXXXXX — el bot responde ahora un mensaje que quedó sin respuesta\n• /info 51XXXXXXXXX — enviar detalle técnico + brochure de Academy\n• /checklist 51XXXXXXXXX — enviar el checklist \"Antes de energizar\"\n• /encuesta — resultados de la encuesta de horario (demo)\n• /reporte — dejar ahora el reporte Academy en el correo (para Claude)\n• /ultimoscupos [fecha] — campaña últimos cupos (vista previa)\n• /agenda [días] — eventos agendados\n• /vencimientos — plazos próximos 30 días\n• /correo [horas] — revisar correo ahora\n• /libres — horarios disponibles\n• /agendar 51XXXXXXXXX AAAA-MM-DD HH:MM [min] título\n• /pendientes · /leads · /datos\n• /r 51XXXXXXXXX texto · /bot 51XXXXXXXXX\n• /etapa 51XXXXXXXXX perfilando — corrige la etapa del chat\n\n' + SEG.AYUDA;
 
 // Revisa el correo de la empresa y convierte compromisos con fecha en plazos del calendario
 async function revisarCorreos(horas = 3) {
@@ -821,6 +822,9 @@ async function registrarEcoManual(eco) {
 // Christian responde una consulta: "#12 el precio es ..." / "#12 ok"
 async function procesarComandoAdmin(texto) {
   const t = texto.trim();
+  if (await seg.comando(t)) return true; // seguimiento de cotizaciones: /seg, /ganado, /perdido, /fecha
+  const met = t.match(/^\/etapa\s+\+?(\d{8,15})\s+(nuevo|perfilando|interesado|pensando|objecion|listo|perdido)$/i);
+  if (met) { const sx = await obtenerSesion(met[1]); sx.etapa = met[2].toLowerCase(); await guardarSesion(sx); await enviarWhatsApp(ADMIN_PHONE, `✅ Etapa de +${met[1]} en el bot: ${sx.etapa}.`); return true; }
   if (/^\/pendientes$/i.test(t)) {
     const filas = db.activo ? await db.consultasAbiertas() : [...pendientes.entries()].map(([id, p]) => ({ id, tel: p.tel, consulta: p.consulta }));
     await enviarWhatsApp(ADMIN_PHONE, filas.map(p => `#${p.id} +${p.tel}: ${p.consulta}`).join('\n') || 'No hay consultas pendientes.');
@@ -1133,6 +1137,11 @@ async function procesarMensaje(msg, contacto) {
     s._esVideo = false;
     const t = msg.type === 'interactive' ? (msg.interactive?.button_reply?.title || msg.interactive?.list_reply?.title)
       : msg.type === 'button' ? msg.button?.text : null; // botones de respuesta rápida de plantillas
+    // Botones de las plantillas de seguimiento de cotizaciones ("Sigue en revisión", "Llámenme", "Ya no lo necesito")
+    if (t && msg.type === 'button' && tel !== ADMIN_PHONE && seg.esBoton(t)) {
+      let atendido = false; try { atendido = await seg.boton(tel, t); } catch (e) { console.error('Botón seguimiento:', e.message); }
+      if (atendido) return;
+    }
     if (!t && msg.type === 'image' && msg.image?.id && tel !== ADMIN_PHONE) {
       try { msg._imagen = await descargarImagenWA(msg.image.id); } catch (e) { console.error('Descarga de imagen:', e.response?.status || e.message); }
       if (msg._imagen && msg._extraImagenes?.length) {
@@ -1289,6 +1298,12 @@ async function procesarMensaje(msg, contacto) {
   if (s.historial.length > MAX_HISTORIAL) s.historial = s.historial.slice(-MAX_HISTORIAL);
   if (!msg._imagen && !msg._pdf) await db.guardarMensaje(tel, 'user', texto);
 
+  // Cliente que recibió un seguimiento de cotización: el bot NO improvisa (acuse fijo + aviso a Christian)
+  if (tel !== ADMIN_PHONE && !(s.pausadoHasta && Date.now() < s.pausadoHasta)) {
+    let enModoCot = false;
+    try { enModoCot = await seg.modoCotizacion(tel, texto, s); } catch (e) { console.error('Modo cotización:', e.message); }
+    if (enModoCot) { await guardarSesion(s); return; }
+  }
   if (s.pausadoHasta && Date.now() < s.pausadoHasta) {
     await guardarSesion(s);
     await enviarWhatsApp(ADMIN_PHONE, `💬 +${tel}${s.nombre ? ' (' + s.nombre + ')' : ''}: "${texto}"\n(bot en pausa — responde con /r ${tel} tu mensaje)`);
@@ -1419,6 +1434,7 @@ async function procesarMensaje(msg, contacto) {
     const previo = (s.historial || []).filter(m => m.role === 'assistant' && !/^\[/.test(m.content || '')).slice(-2, -1)[0];
     if (previo && /preguntas r[aá]pidas/i.test(previo.content || '')) out.etapa = 'perfilando';
   }
+  if (out.etapa === 'ganado') out.etapa = 'listo'; // solo Christian marca ganado (/ganado). Un "Gracias" no es una venta.
   if (out.etapa) s.etapa = out.etapa;
   // un lead comercial que ya recibió respuesta entra al embudo de seguimiento
   if (s.etapa === 'nuevo' && ['servicios', 'academy'].includes(s.linea)) s.etapa = 'perfilando';
@@ -1594,21 +1610,38 @@ async function seguimientoLibre(s, paso) {
   return ok;
 }
 
+// Embudo automático de leads (decisión de Christian, 04-dic-2026: todo en automático).
+// Para que el bot NO diga tonterías: solo plantillas de texto fijo aprobadas por Meta (día 3 y día 7).
+// Los mensajes libres de IA del mismo día (10 min / 1 h / fin del día) quedan apagados salvo EMBUDO_LIBRE=si y sin modo supervisado.
+const EMBUDO_AUTO = process.env.EMBUDO_AUTO !== 'no';
+const EMBUDO_LIBRE = process.env.EMBUDO_LIBRE === 'si' && !MODO_SUPERVISADO;
+const EMBUDO_MAX_DIAS = Number(process.env.EMBUDO_MAX_DIAS || 10); // leads más antiguos no reciben plantillas (evita "despertar" chats viejos de golpe)
+const EMBUDO_MAX_POR_RONDA = 5;
 async function procesarEmbudo() {
-  if (MODO_SUPERVISADO) return { revisados: 0, enviados: 0, manuales: 0 }; // en modo supervisado no hay seguimientos automáticos
+  if (!EMBUDO_AUTO) return { revisados: 0, enviados: 0, manuales: 0 };
   const ahora = Date.now();
   let candidatos;
   if (db.activo) candidatos = await Promise.all((await db.leadsParaSeguimiento()).map(l => obtenerSesion(l.tel)));
   else candidatos = [...sesiones.values()].filter(s => ETAPAS_ACTIVAS.includes(s.etapa) && !s.pendiente && s.proximoSeguimiento && s.proximoSeguimiento <= ahora);
-  const manuales = []; let enviados = 0;
+  const manuales = []; let enviados = 0, plantillasRonda = 0;
   const h = horaLima();
   for (const s of candidatos) {
     if (s.tel === ADMIN_PHONE && !process.env.SEGUIMIENTO_ADMIN) continue;
     if (s.pausadoHasta && s.pausadoHasta > ahora) continue; // Christian está atendiendo ese chat
+    // Lead viejo: no se le escribe de golpe; se cierra su seguimiento sin enviar nada
+    if (!s.ultimoCliente || ahora - s.ultimoCliente > EMBUDO_MAX_DIAS * DIA) { s.proximoSeguimiento = null; await guardarSesion(s); continue; }
+    // Clientes con cotización/negocio abierto: los sigue el Agente Comercial (HubSpot), no el embudo genérico.
+    // Sin acceso a HubSpot, por seguridad el embudo solo sigue leads de Academy.
+    if (!['academy', 'servicios'].includes(s.linea)) { s.proximoSeguimiento = null; await guardarSesion(s); continue; } // personal/indefinido: nunca
+    if (s.linea !== 'academy') {
+      const neg = await seg.tieneNegocioAbierto(s.tel);
+      if (neg !== false) { s.proximoSeguimiento = null; await guardarSesion(s); continue; }
+    }
     const finVentana = s.ultimoCliente + VENTANA_SEG_H * HORA; // dentro de la ventana gratuita de WhatsApp (24 h)
     try {
       const paso = s.seguimientos || 0;
-      if (paso <= 2) {
+      if (paso <= 2 && !EMBUDO_LIBRE) { s.seguimientos = 3; s.proximoSeguimiento = Math.max(fechaPlantilla(s, 0), ahora); }
+      else if (paso <= 2) {
         if (ahora > finVentana) { s.seguimientos = 3; s.proximoSeguimiento = fechaPlantilla(s, 0); }
         else if (h < 8 || h >= 21) { // recordatorios solo de día; de noche el bot SOLO responde si el cliente escribe
           const manana = proximaHoraLima(8, 30);
@@ -1626,7 +1659,11 @@ async function procesarEmbudo() {
         if (h < 9 || h >= 20) { s.proximoSeguimiento = proximaHoraLima(9, 30); }
         else {
           const tpl = paso === 3 ? TEMPLATE_D3 : TEMPLATE_D7;
-          if (tpl && await enviarPlantilla(s.tel, tpl, s.nombre)) { enviados++; await db.guardarMensaje(s.tel, 'assistant', `[Plantilla ${tpl}]`); }
+          if (plantillasRonda >= EMBUDO_MAX_POR_RONDA) { s.proximoSeguimiento = ahora + 30 * 60000; await guardarSesion(s); continue; }
+          plantillasRonda++;
+          let okTpl = false;
+          aprobados.add(s.tel); try { okTpl = tpl && await enviarPlantilla(s.tel, tpl, s.nombre); } finally { aprobados.delete(s.tel); }
+          if (okTpl) { enviados++; await db.guardarMensaje(s.tel, 'assistant', `[Plantilla ${tpl}]`); }
           else manuales.push(`${esTelefono(s.tel) ? '+' + s.tel : s.tel} ${s.nombre || ''} (${s.linea || '-'}, ${s.etapa}) — recordatorio ${paso === 3 ? '1' : '2 (último)'}`);
           // Lead que no responde a la plantilla: en Perú una llamada suele destrabarlo
           if (paso === 3 && ['interesado', 'pensando', 'objecion', 'listo'].includes(s.etapa)) await enviarWhatsApp(ADMIN_PHONE, `📞 *Llama hoy* a ${esTelefono(s.tel) ? '+' + s.tel : s.tel}${s.nombre ? ' (' + s.nombre + ')' : ''} · ${s.linea || '-'} · ${s.etapa}\nNo responde desde hace ${Math.round((Date.now() - s.ultimoCliente) / DIA)} días. Perfil: ${s.resumen || '-'}\nLlámalo por WhatsApp desde el chat del 972.`);
@@ -1664,6 +1701,9 @@ async function enviarResumenDiario() {
   return { activos: activos.length, consultas: abiertas.length };
 }
 
+// Ejecutor de la cola de seguimientos que deja el Agente Comercial en HubSpot. Apagado salvo SEG_ACTIVO=si; espera /seg ok salvo SEG_APROBACION=no.
+const seg = SEG.crear({ db, enviarWhatsApp, enviarPlantilla, aprobados, obtenerSesion, guardarSesion, ADMIN_PHONE });
+setInterval(() => seg.tick().catch(e => console.error('seg', e.message)), 5 * 60 * 1000);
 setInterval(() => ejecutarSeguimientos().catch(e => console.error(e)), 30 * 60 * 1000);
 setInterval(() => procesarEmbudo().catch(e => console.error(e)), 2 * 60 * 1000);
 // Render (plan gratis) duerme tras 15 min sin tráfico: en horario comercial se mantiene despierto para cumplir los seguimientos de 10 min / 1 h
@@ -1735,7 +1775,7 @@ async function simular(req, res, casoForzado) {
   const c = CASOS_SIM[caso];
   if (!c) return res.json({ casos: Object.keys(CASOS_SIM) });
   // Tope diario de gasto en pruebas (cada turno ≈ US$ 0.005): por defecto 40 turnos/día ≈ US$ 0.20
-  const topeDia = Number(process.env.SIM_MAX_TURNOS_DIA || 40);
+  const topeDia = Number(process.env.SIM_MAX_TURNOS_DIA || 80);
   const fs = require('fs'), archivoUso = require('path').join(require('os').tmpdir(), `proytech_sim_${new Date().toLocaleDateString('en-CA', { timeZone: 'America/Lima' })}.json`);
   let usoDia = 0; try { usoDia = JSON.parse(fs.readFileSync(archivoUso, 'utf8')).turnos || 0; } catch {}
   if (usoDia + c.turnos.length > topeDia) return res.status(429).json({ error: `tope diario de pruebas alcanzado (${usoDia}/${topeDia} turnos). Sube SIM_MAX_TURNOS_DIA si es necesario.` });
@@ -1787,6 +1827,8 @@ app.get('/lectura/adjunto', async (req, res) => {
   if (!/^\d{4}-\d{2}-\d{2}\/[A-Za-z0-9._-]+$/.test(ruta)) return res.sendStatus(400);
   try { const f = await db.bajarAdjunto(ruta); res.type(f.mime || 'application/octet-stream').send(f.buf); } catch (e) { res.status(404).json({ error: e.response?.status || e.message }); }
 });
+// Ensayo del agente de seguimiento (no envía ni escribe nada): qué haría hoy con cada cotización
+app.get('/lectura/seguimiento', async (req, res) => { if (!lecturaOk(req)) return res.sendStatus(403); res.json({ activo: seg.activo, hubspot: seg.conHubSpot, cola: seg.conHubSpot ? (await seg.colaDeHoy()).map(c => ({ tel: c.tel, nombre: c.nombre, proyecto: c.proyecto, plantilla: c.plantilla, bloqueado: c.bloqueado, texto_valido: c.texto ? (seg.validarTexto(c.texto) || 'ok') : null })) : [] }); });
 app.get('/lectura/consultas', async (req, res) => { if (!lecturaOk(req)) return res.sendStatus(403); res.json(await db.consultasAbiertas()); });
 
 require('./bandeja')(app, { db, sesiones, obtenerSesion, guardarSesion, responderManual, INBOX_KEY, PAUSA_HORAS });
@@ -1884,6 +1926,7 @@ const PLANTILLAS = [
     text: 'Hola {{1}}, retomamos su consulta con ProyTech Automatización. Si aún le interesa, con gusto coordinamos el siguiente paso. Si ya no lo necesita, indíquenos y no volveremos a escribirle.',
     example: { body_text: [['Juan']] } }] },
 ];
+if (process.env.SEG_PLANTILLAS !== 'no') PLANTILLAS.push(...SEG.PLANTILLAS_SEG);
 async function estadoPlantillas() {
   const r = await axios.get(`${GRAPH}/${WABA_ID}/message_templates`, { params: { fields: 'name,status,category,rejected_reason', limit: 50 }, headers: { Authorization: `Bearer ${WHATSAPP_TOKEN}` } });
   return r.data.data || [];
