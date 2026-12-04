@@ -799,7 +799,6 @@ async function registrarEcoManual(eco) {
   const tel = eco.to || eco.to_user_id;
   if (!tel || tel === ADMIN_PHONE) return; // chat interno con Christian
   if (['revoke', 'reaction', 'unsupported', 'system', 'ephemeral'].includes(eco.type)) { const sx = await obtenerSesion(tel); sx.pausadoHasta = Date.now() + PAUSA_HORAS * HORA; await guardarSesion(sx); return; }
-  if (eco.type === 'document' && eco.document?.filename) seg.ecoDocumento(tel, eco.document.filename).catch(e => console.error('Eco cotización:', e.message));
   const texto = eco.text?.body || (eco.type ? `[${eco.type === 'image' ? 'Imagen' : eco.type === 'document' ? 'Documento' : 'Archivo'} enviado por el equipo]` : '');
   if (!tel || !texto) return;
   const s = await obtenerSesion(tel);
@@ -1139,7 +1138,7 @@ async function procesarMensaje(msg, contacto) {
     const t = msg.type === 'interactive' ? (msg.interactive?.button_reply?.title || msg.interactive?.list_reply?.title)
       : msg.type === 'button' ? msg.button?.text : null; // botones de respuesta rápida de plantillas
     // Botones de las plantillas de seguimiento de cotizaciones ("Sigue en revisión", "Llámenme", "Ya no lo necesito")
-    if (t && msg.type === 'button' && tel !== ADMIN_PHONE && SEG.BOTONES && seg.esBoton(t)) {
+    if (t && msg.type === 'button' && tel !== ADMIN_PHONE && seg.esBoton(t)) {
       let atendido = false; try { atendido = await seg.boton(tel, t); } catch (e) { console.error('Botón seguimiento:', e.message); }
       if (atendido) return;
     }
@@ -1299,6 +1298,12 @@ async function procesarMensaje(msg, contacto) {
   if (s.historial.length > MAX_HISTORIAL) s.historial = s.historial.slice(-MAX_HISTORIAL);
   if (!msg._imagen && !msg._pdf) await db.guardarMensaje(tel, 'user', texto);
 
+  // Cliente que recibió un seguimiento de cotización: el bot NO improvisa (acuse fijo + aviso a Christian)
+  if (tel !== ADMIN_PHONE && !(s.pausadoHasta && Date.now() < s.pausadoHasta)) {
+    let enModoCot = false;
+    try { enModoCot = await seg.modoCotizacion(tel, texto, s); } catch (e) { console.error('Modo cotización:', e.message); }
+    if (enModoCot) { await guardarSesion(s); return; }
+  }
   if (s.pausadoHasta && Date.now() < s.pausadoHasta) {
     await guardarSesion(s);
     await enviarWhatsApp(ADMIN_PHONE, `💬 +${tel}${s.nombre ? ' (' + s.nombre + ')' : ''}: "${texto}"\n(bot en pausa — responde con /r ${tel} tu mensaje)`);
@@ -1675,8 +1680,8 @@ async function enviarResumenDiario() {
   return { activos: activos.length, consultas: abiertas.length };
 }
 
-// Agente de seguimiento de cotizaciones (HubSpot). Apagado salvo SEG_ACTIVO=si; en ensayo salvo SEG_ENSAYO=no.
-const seg = SEG.crear({ db, correo, llamarModelo, extraerJSON, enviarWhatsApp, enviarPlantilla, aprobados, obtenerSesion, guardarSesion, ADMIN_PHONE, leerPdfBuffer, limpiarTexto: deTutear });
+// Ejecutor de la cola de seguimientos que deja el Agente Comercial en HubSpot. Apagado salvo SEG_ACTIVO=si; espera /seg ok salvo SEG_APROBACION=no.
+const seg = SEG.crear({ db, enviarWhatsApp, enviarPlantilla, aprobados, obtenerSesion, guardarSesion, ADMIN_PHONE });
 setInterval(() => seg.tick().catch(e => console.error('seg', e.message)), 5 * 60 * 1000);
 setInterval(() => ejecutarSeguimientos().catch(e => console.error(e)), 30 * 60 * 1000);
 setInterval(() => procesarEmbudo().catch(e => console.error(e)), 2 * 60 * 1000);
@@ -1802,7 +1807,7 @@ app.get('/lectura/adjunto', async (req, res) => {
   try { const f = await db.bajarAdjunto(ruta); res.type(f.mime || 'application/octet-stream').send(f.buf); } catch (e) { res.status(404).json({ error: e.response?.status || e.message }); }
 });
 // Ensayo del agente de seguimiento (no envía ni escribe nada): qué haría hoy con cada cotización
-app.get('/lectura/seguimiento', async (req, res) => { if (!lecturaOk(req)) return res.sendStatus(403); res.json({ activo: seg.activo, ensayo: seg.ensayo, hubspot: seg.conHubSpot, ...(await seg.ciclo('vista')) }); });
+app.get('/lectura/seguimiento', async (req, res) => { if (!lecturaOk(req)) return res.sendStatus(403); res.json({ activo: seg.activo, hubspot: seg.conHubSpot, cola: seg.conHubSpot ? (await seg.colaDeHoy()).map(c => ({ tel: c.tel, nombre: c.nombre, proyecto: c.proyecto, plantilla: c.plantilla, bloqueado: c.bloqueado, texto_valido: c.texto ? (seg.validarTexto(c.texto) || 'ok') : null })) : [] }); });
 app.get('/lectura/consultas', async (req, res) => { if (!lecturaOk(req)) return res.sendStatus(403); res.json(await db.consultasAbiertas()); });
 
 require('./bandeja')(app, { db, sesiones, obtenerSesion, guardarSesion, responderManual, INBOX_KEY, PAUSA_HORAS });
