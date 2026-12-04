@@ -1,5 +1,5 @@
 // Prueba del ejecutor de la cola (sin red: HubSpot, WhatsApp y Supabase simulados)
-process.env.SEG_ACTIVO = 'no';
+process.env.SEG_ACTIVO = 'no'; process.env.SEG_APROBACION = 'si';
 const origTime = Date.prototype.toLocaleTimeString; Date.prototype.toLocaleTimeString = function (l, o) { return o?.timeZone === 'America/Lima' ? '10:00:00' : origTime.call(this, l, o); };
 const origDate = Date.prototype.toLocaleDateString; Date.prototype.toLocaleDateString = function (l, o) { return o?.timeZone === 'America/Lima' ? '2026-12-14' : origDate.call(this, l, o); };
 const S = require('../seguimiento');

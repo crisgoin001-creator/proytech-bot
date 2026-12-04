@@ -1610,21 +1610,38 @@ async function seguimientoLibre(s, paso) {
   return ok;
 }
 
+// Embudo automático de leads (decisión de Christian, 04-dic-2026: todo en automático).
+// Para que el bot NO diga tonterías: solo plantillas de texto fijo aprobadas por Meta (día 3 y día 7).
+// Los mensajes libres de IA del mismo día (10 min / 1 h / fin del día) quedan apagados salvo EMBUDO_LIBRE=si y sin modo supervisado.
+const EMBUDO_AUTO = process.env.EMBUDO_AUTO !== 'no';
+const EMBUDO_LIBRE = process.env.EMBUDO_LIBRE === 'si' && !MODO_SUPERVISADO;
+const EMBUDO_MAX_DIAS = Number(process.env.EMBUDO_MAX_DIAS || 10); // leads más antiguos no reciben plantillas (evita "despertar" chats viejos de golpe)
+const EMBUDO_MAX_POR_RONDA = 5;
 async function procesarEmbudo() {
-  if (MODO_SUPERVISADO) return { revisados: 0, enviados: 0, manuales: 0 }; // en modo supervisado no hay seguimientos automáticos
+  if (!EMBUDO_AUTO) return { revisados: 0, enviados: 0, manuales: 0 };
   const ahora = Date.now();
   let candidatos;
   if (db.activo) candidatos = await Promise.all((await db.leadsParaSeguimiento()).map(l => obtenerSesion(l.tel)));
   else candidatos = [...sesiones.values()].filter(s => ETAPAS_ACTIVAS.includes(s.etapa) && !s.pendiente && s.proximoSeguimiento && s.proximoSeguimiento <= ahora);
-  const manuales = []; let enviados = 0;
+  const manuales = []; let enviados = 0, plantillasRonda = 0;
   const h = horaLima();
   for (const s of candidatos) {
     if (s.tel === ADMIN_PHONE && !process.env.SEGUIMIENTO_ADMIN) continue;
     if (s.pausadoHasta && s.pausadoHasta > ahora) continue; // Christian está atendiendo ese chat
+    // Lead viejo: no se le escribe de golpe; se cierra su seguimiento sin enviar nada
+    if (!s.ultimoCliente || ahora - s.ultimoCliente > EMBUDO_MAX_DIAS * DIA) { s.proximoSeguimiento = null; await guardarSesion(s); continue; }
+    // Clientes con cotización/negocio abierto: los sigue el Agente Comercial (HubSpot), no el embudo genérico.
+    // Sin acceso a HubSpot, por seguridad el embudo solo sigue leads de Academy.
+    if (!['academy', 'servicios'].includes(s.linea)) { s.proximoSeguimiento = null; await guardarSesion(s); continue; } // personal/indefinido: nunca
+    if (s.linea !== 'academy') {
+      const neg = await seg.tieneNegocioAbierto(s.tel);
+      if (neg !== false) { s.proximoSeguimiento = null; await guardarSesion(s); continue; }
+    }
     const finVentana = s.ultimoCliente + VENTANA_SEG_H * HORA; // dentro de la ventana gratuita de WhatsApp (24 h)
     try {
       const paso = s.seguimientos || 0;
-      if (paso <= 2) {
+      if (paso <= 2 && !EMBUDO_LIBRE) { s.seguimientos = 3; s.proximoSeguimiento = Math.max(fechaPlantilla(s, 0), ahora); }
+      else if (paso <= 2) {
         if (ahora > finVentana) { s.seguimientos = 3; s.proximoSeguimiento = fechaPlantilla(s, 0); }
         else if (h < 8 || h >= 21) { // recordatorios solo de día; de noche el bot SOLO responde si el cliente escribe
           const manana = proximaHoraLima(8, 30);
@@ -1642,7 +1659,11 @@ async function procesarEmbudo() {
         if (h < 9 || h >= 20) { s.proximoSeguimiento = proximaHoraLima(9, 30); }
         else {
           const tpl = paso === 3 ? TEMPLATE_D3 : TEMPLATE_D7;
-          if (tpl && await enviarPlantilla(s.tel, tpl, s.nombre)) { enviados++; await db.guardarMensaje(s.tel, 'assistant', `[Plantilla ${tpl}]`); }
+          if (plantillasRonda >= EMBUDO_MAX_POR_RONDA) { s.proximoSeguimiento = ahora + 30 * 60000; await guardarSesion(s); continue; }
+          plantillasRonda++;
+          let okTpl = false;
+          aprobados.add(s.tel); try { okTpl = tpl && await enviarPlantilla(s.tel, tpl, s.nombre); } finally { aprobados.delete(s.tel); }
+          if (okTpl) { enviados++; await db.guardarMensaje(s.tel, 'assistant', `[Plantilla ${tpl}]`); }
           else manuales.push(`${esTelefono(s.tel) ? '+' + s.tel : s.tel} ${s.nombre || ''} (${s.linea || '-'}, ${s.etapa}) — recordatorio ${paso === 3 ? '1' : '2 (último)'}`);
           // Lead que no responde a la plantilla: en Perú una llamada suele destrabarlo
           if (paso === 3 && ['interesado', 'pensando', 'objecion', 'listo'].includes(s.etapa)) await enviarWhatsApp(ADMIN_PHONE, `📞 *Llama hoy* a ${esTelefono(s.tel) ? '+' + s.tel : s.tel}${s.nombre ? ' (' + s.nombre + ')' : ''} · ${s.linea || '-'} · ${s.etapa}\nNo responde desde hace ${Math.round((Date.now() - s.ultimoCliente) / DIA)} días. Perfil: ${s.resumen || '-'}\nLlámalo por WhatsApp desde el chat del 972.`);
@@ -1754,7 +1775,7 @@ async function simular(req, res, casoForzado) {
   const c = CASOS_SIM[caso];
   if (!c) return res.json({ casos: Object.keys(CASOS_SIM) });
   // Tope diario de gasto en pruebas (cada turno ≈ US$ 0.005): por defecto 40 turnos/día ≈ US$ 0.20
-  const topeDia = Number(process.env.SIM_MAX_TURNOS_DIA || 40);
+  const topeDia = Number(process.env.SIM_MAX_TURNOS_DIA || 80);
   const fs = require('fs'), archivoUso = require('path').join(require('os').tmpdir(), `proytech_sim_${new Date().toLocaleDateString('en-CA', { timeZone: 'America/Lima' })}.json`);
   let usoDia = 0; try { usoDia = JSON.parse(fs.readFileSync(archivoUso, 'utf8')).turnos || 0; } catch {}
   if (usoDia + c.turnos.length > topeDia) return res.status(429).json({ error: `tope diario de pruebas alcanzado (${usoDia}/${topeDia} turnos). Sube SIM_MAX_TURNOS_DIA si es necesario.` });
@@ -1905,7 +1926,7 @@ const PLANTILLAS = [
     text: 'Hola {{1}}, retomamos su consulta con ProyTech Automatización. Si aún le interesa, con gusto coordinamos el siguiente paso. Si ya no lo necesita, indíquenos y no volveremos a escribirle.',
     example: { body_text: [['Juan']] } }] },
 ];
-if (process.env.SEG_PLANTILLAS === 'si') PLANTILLAS.push(...SEG.PLANTILLAS_SEG);
+if (process.env.SEG_PLANTILLAS !== 'no') PLANTILLAS.push(...SEG.PLANTILLAS_SEG);
 async function estadoPlantillas() {
   const r = await axios.get(`${GRAPH}/${WABA_ID}/message_templates`, { params: { fields: 'name,status,category,rejected_reason', limit: 50 }, headers: { Authorization: `Bearer ${WHATSAPP_TOKEN}` } });
   return r.data.data || [];

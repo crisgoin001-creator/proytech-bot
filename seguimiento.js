@@ -5,15 +5,15 @@
 //
 // Interruptores (Render), todos apagados por defecto:
 //   HUBSPOT_TOKEN        token de la app privada de HubSpot
-//   SEG_ACTIVO=si        el bot revisa la cola y envía entre 9:30 y 12:00 (L–V hábiles)
-//   SEG_APROBACION=no    envía sin esperar el /seg ok de Christian (por defecto SÍ espera)
+//   SEG_ACTIVO=no        apaga el envío (por defecto ENCENDIDO: revisa la cola y envía entre 9:30 y 12:00, L–V hábiles)
+//   SEG_APROBACION=si    espera el /seg ok de Christian antes de enviar (por defecto AUTOMÁTICO, decisión de Christian 04-dic-2026)
 //   SEG_TEXTO_LIBRE=si   permite el texto libre del agente si la ventana de 24 h está abierta y pasa el validador (por defecto solo plantillas)
-//   SEG_PLANTILLAS=si    manda a revisión de Meta las 4 plantillas de seguimiento
+//   SEG_PLANTILLAS=no    no manda a revisión de Meta las 4 plantillas (por defecto sí las manda)
 const axios = require('axios');
 
 const TOKEN = process.env.HUBSPOT_TOKEN || '';
-const ACTIVO = process.env.SEG_ACTIVO === 'si';
-const APROBACION = process.env.SEG_APROBACION !== 'no';
+const ACTIVO = process.env.SEG_ACTIVO !== 'no';
+const APROBACION = process.env.SEG_APROBACION === 'si';
 const TEXTO_LIBRE = process.env.SEG_TEXTO_LIBRE === 'si';
 const PORTAL = '52415252';
 const MODO_COTIZACION_DIAS = 14;
@@ -306,7 +306,16 @@ function crear(deps) {
     return true;
   }
 
-  return { tick, despachar, colaDeHoy, esBoton, boton, modoCotizacion, comando, validarTexto, activo: ACTIVO, conHubSpot: !!hs };
+  // ¿El cliente tiene un negocio abierto en HubSpot? (lo maneja el Agente Comercial; el embudo genérico no le escribe)
+  const cacheNeg = new Map();
+  async function tieneNegocioAbierto(tel) {
+    if (!hs) return null;
+    const c = cacheNeg.get(tel); if (c && Date.now() - c.ts < 30 * 60000) return c.v;
+    let v = null; try { v = (await deTel(tel)).length > 0; } catch (e) { console.error('HubSpot tieneNegocio:', e.message); }
+    cacheNeg.set(tel, { v, ts: Date.now() }); return v;
+  }
+
+  return { tick, despachar, tieneNegocioAbierto, colaDeHoy, esBoton, boton, modoCotizacion, comando, validarTexto, activo: ACTIVO, conHubSpot: !!hs };
 }
 
 const AYUDA = 'Seguimiento de cotizaciones (cola del Agente Comercial):\n• /seg — cola de hoy\n• /seg ok · /seg ok 51XXXXXXXXX — aprobar envío\n• /seg off 51XXXXXXXXX · /seg on 51XXXXXXXXX\n• /ganado 51XXXXXXXXX [palabra]\n• /perdido 51XXXXXXXXX motivo\n• /fecha 51XXXXXXXXX dd-mm';
