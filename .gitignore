@@ -6,3 +6,4 @@ pruebas/metrado_ejemplo.xlsx
 pruebas/*.jpg
 pruebas/*.mp4
 pruebas/*.pdf
+pruebas/_*.json

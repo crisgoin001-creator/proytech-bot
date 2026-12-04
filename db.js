@@ -53,6 +53,18 @@ async function cargarFicha(tel) {
   try { const r = await storage.get(`/object/adjuntos/fichas/${encodeURIComponent(tel)}.json`, { responseType: 'json' }); return typeof r.data === 'string' ? JSON.parse(r.data) : r.data; }
   catch { return null; }
 }
+// JSON genérico en el bucket (estado del agente de seguimiento, planes del día)
+async function guardarJSON(ruta, obj) {
+  if (!storage) return false;
+  await asegurarBucket();
+  try { await storage.post(`/object/adjuntos/${encPath(ruta)}`, Buffer.from(JSON.stringify(obj)), { headers: { 'Content-Type': 'application/json', 'x-upsert': 'true' } }); return true; }
+  catch (e) { console.error('Guardar JSON:', JSON.stringify(e.response?.data || e.message).slice(0, 200)); return false; }
+}
+async function cargarJSON(ruta) {
+  if (!storage) return null;
+  try { const r = await storage.get(`/object/adjuntos/${encPath(ruta)}`, { responseType: 'json' }); return typeof r.data === 'string' ? JSON.parse(r.data) : r.data; }
+  catch { return null; }
+}
 async function bajarAdjunto(ruta) {
   const r = await storage.get(`/object/adjuntos/${encPath(ruta)}`, { responseType: 'arraybuffer' });
   return { buf: Buffer.from(r.data), mime: r.headers['content-type'] };
@@ -65,7 +77,7 @@ async function q(fn, def = null) {
 const iso = ms => (ms ? new Date(ms).toISOString() : null);
 
 module.exports = {
-  activo, subirAdjunto, listarAdjuntos, bajarAdjunto, guardarFicha, cargarFicha, estadoStorage: () => ({ bucketListo, ultimoErrorStorage }),
+  activo, subirAdjunto, listarAdjuntos, bajarAdjunto, guardarFicha, cargarFicha, guardarJSON, cargarJSON, estadoStorage: () => ({ bucketListo, ultimoErrorStorage }),
   cargarLead: tel => q(async () => (await api.get('/leads', { params: { tel: `eq.${tel}`, select: '*' } })).data[0] || null),
   guardarLead: s => q(() => api.post('/leads', {
     tel: s.tel, nombre: s.nombre, linea: s.linea, origen: s.origen, etapa: s.etapa, resumen: s.resumen || null,
@@ -74,6 +86,8 @@ module.exports = {
   }, { headers: { Prefer: 'resolution=merge-duplicates' } })),
   borrarLead: tel => q(() => api.delete('/leads', { params: { tel: `eq.${tel}` } })),
   cargarMensajes: (tel, n) => q(async () => (await api.get('/mensajes', { params: { tel: `eq.${tel}`, select: 'rol,contenido', order: 'id.desc', limit: n } })).data.reverse().map(m => ({ role: m.rol, content: m.contenido })), []),
+  // Mensajes con fecha (para contar días hábiles en el seguimiento de cotizaciones)
+  mensajesConFecha: (tel, n = 60) => q(async () => (await api.get('/mensajes', { params: { tel: `eq.${tel}`, select: 'rol,contenido,creado', order: 'id.desc', limit: n } })).data.reverse(), []),
   guardarMensaje: (tel, rol, contenido) => q(() => api.post('/mensajes', { tel, rol, contenido })),
   borrarHistorial: tel => q(() => api.delete('/mensajes', { params: { tel: `eq.${tel}` } })),
   crearConsulta: c => q(async () => (await api.post('/consultas', c, { headers: { Prefer: 'return=representation' } })).data[0]),
