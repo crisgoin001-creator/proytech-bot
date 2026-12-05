@@ -1833,7 +1833,7 @@ app.get('/lectura/adjunto', async (req, res) => {
   try { const f = await db.bajarAdjunto(ruta); res.type(f.mime || 'application/octet-stream').send(f.buf); } catch (e) { res.status(404).json({ error: e.response?.status || e.message }); }
 });
 // Ensayo del agente de seguimiento (no envía ni escribe nada): qué haría hoy con cada cotización
-app.get('/lectura/seguimiento', async (req, res) => { if (!lecturaOk(req)) return res.sendStatus(403); res.json({ activo: seg.activo, hubspot: seg.conHubSpot, cola: seg.conHubSpot ? (await seg.colaDeHoy()).map(c => ({ tel: c.tel, nombre: c.nombre, proyecto: c.proyecto, plantilla: c.plantilla, bloqueado: c.bloqueado, texto_valido: c.texto ? (seg.validarTexto(c.texto) || 'ok') : null })) : [] }); });
+app.get('/lectura/seguimiento', async (req, res) => { if (!lecturaOk(req)) return res.sendStatus(403); try { res.json({ activo: seg.activo, hubspot: seg.conHubSpot, cola: seg.conHubSpot ? (await seg.colaDeHoy()).map(c => ({ tel: c.tel, nombre: c.nombre, proyecto: c.proyecto, plantilla: c.plantilla, bloqueado: c.bloqueado, texto_valido: c.texto ? (seg.validarTexto(c.texto) || 'ok') : null })) : [] }); } catch (e) { res.status(200).json({ activo: seg.activo, hubspot: seg.conHubSpot, error: e.message }); } });
 app.get('/lectura/consultas', async (req, res) => { if (!lecturaOk(req)) return res.sendStatus(403); res.json(await db.consultasAbiertas()); });
 
 require('./bandeja')(app, { db, sesiones, obtenerSesion, guardarSesion, responderManual, INBOX_KEY, PAUSA_HORAS });

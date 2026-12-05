@@ -77,7 +77,10 @@ function clienteHubSpot() {
   const hs = axios.create({ baseURL: 'https://api.hubapi.com', timeout: 20000, headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' } });
   const plano = d => ({ id: String(d.id), ...d.properties });
   return {
-    async buscar(filters) { const r = await hs.post('/crm/v3/objects/deals/search', { filterGroups: [{ filters }], properties: PROPS, limit: 100 }); return r.data.results.map(plano); },
+    async buscar(filters) {
+      try { const r = await hs.post('/crm/v3/objects/deals/search', { filterGroups: [{ filters }], properties: PROPS, limit: 100 }); return r.data.results.map(plano); }
+      catch (e) { const m = e.response?.data?.message || e.message; console.error('HubSpot buscar:', e.response?.status, m); throw new Error(`HubSpot ${e.response?.status || ''}: ${String(m).slice(0, 200)}`); }
+    },
     async actualizar(id, properties) { await hs.patch(`/crm/v3/objects/deals/${id}`, { properties }); },
     async nota(id, texto) {
       try { await hs.post('/crm/v3/objects/notes', { properties: { hs_note_body: texto, hs_timestamp: new Date().toISOString() }, associations: [{ to: { id }, types: [{ associationCategory: 'HUBSPOT_DEFINED', associationTypeId: 214 }] }] }); }
@@ -105,7 +108,7 @@ function crear(deps) {
   // Cola de hoy agrupada por cliente (un mensaje por WhatsApp)
   async function colaDeHoy() {
     const hoy = fechaLima();
-    const lista = await hs.buscar([{ propertyName: 'dealstage', operator: 'IN', values: ETAPAS_SEGUIMIENTO }, { propertyName: 'whatsapp_pendiente_fecha', operator: 'LTE', value: hoy }]);
+    const lista = await hs.buscar([{ propertyName: 'dealstage', operator: 'IN', values: ETAPAS_SEGUIMIENTO }, { propertyName: 'whatsapp_pendiente_fecha', operator: 'LTE', value: String(Date.parse(hoy + 'T00:00:00Z')) }]);
     const g = new Map();
     for (const d of lista) {
       if (!d.whatsapp_pendiente_plantilla && !d.whatsapp_pendiente) continue;
