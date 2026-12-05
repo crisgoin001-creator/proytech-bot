@@ -10,7 +10,7 @@ const deals = [
 ];
 const store = {}; const enviados = [];
 const hs = {
-  async buscar(filters) { return deals.filter(d => filters.every(f => f.operator === 'IN' ? f.values.includes(d[f.propertyName]) : f.operator === 'LTE' ? (d[f.propertyName] || '9999') <= f.value : d[f.propertyName] === f.value)); },
+  async buscar(filters) { return deals.filter(d => filters.every(f => f.operator === 'IN' ? f.values.includes(d[f.propertyName]) : f.operator === 'LTE' ? (d[f.propertyName] ? Date.parse(d[f.propertyName] + 'T00:00:00Z') <= Number(f.value) : false) : d[f.propertyName] === f.value)); },
   async actualizar(id, p) { Object.assign(deals.find(d => d.id === id), p); console.log('  HubSpot', id, JSON.stringify(p)); }, async nota() {}
 };
 const db = { cargarJSON: async r => store[r] ? JSON.parse(store[r]) : null, guardarJSON: async (r, o) => { store[r] = JSON.stringify(o); }, mensajesConFecha: async () => [{ rol: 'assistant', creado: '2026-12-01T15:00:00Z' }], guardarMensaje: async () => {} };

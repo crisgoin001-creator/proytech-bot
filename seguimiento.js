@@ -95,7 +95,7 @@ function crear(deps) {
   const { db, ADMIN_PHONE } = deps;
   const hs = deps.hs || (TOKEN ? clienteHubSpot() : null);
   const avisar = t => deps.enviarWhatsApp(ADMIN_PHONE, t);
-  const telValido = t => /^\d{9,15}$/.test(String(t || ''));
+  const telValido = t => /^\d{9,15}$/.test(String(t || '')) || /^[A-Z]{2}\.[A-Za-z0-9.]{6,}$/.test(String(t || '')); // número o usuario de WhatsApp (BSUID)
   const primerNombre = n => String(n || '').replace(/\(.*?\)/g, '').trim().split(/\s+/)[0] || 'estimado(a)';
   const nombreCorto = d => String(d.dealname || '').split(/\s+[–-]\s+/).slice(1).join(' – ').replace(/\s*\(.*?\)\s*/g, ' ').trim() || d.codigo_cotizacion || 'su proyecto';
   const unir = xs => xs.length <= 1 ? (xs[0] || '') : xs.slice(0, -1).join(', ') + ' y ' + xs[xs.length - 1];
@@ -263,13 +263,13 @@ function crear(deps) {
       await avisar(cola.length ? `🤝 *Cola de WhatsApp de hoy*\n${cola.map(c => `• ${c.nombre} +${c.tel} — ${c.proyecto} · ${c.plantilla}${c.bloqueado ? ' (⛔ ' + c.bloqueado + ')' : ''}`).join('\n')}\nEstado: ${ACTIVO ? 'activo' : 'APAGADO (SEG_ACTIVO)'} · ${APROBACION ? 'espera tu /seg ok' : 'automático'} · ${TEXTO_LIBRE ? 'texto libre permitido' : 'solo plantillas'}` : '🤝 No hay seguimientos por WhatsApp en cola para hoy.');
       return true;
     }
-    if ((m = t.match(/^\/seg\s+ok(?:\s+\+?(\d{9,15}))?$/i))) {
+    if ((m = t.match(/^\/seg\s+ok(?:\s+\+?(\d{9,15}|[A-Z]{2}\.[A-Za-z0-9.]{6,}))?$/i))) {
       const est = await estado(); est.aprobados = est.aprobados || {}; est.aprobados[m[1] || '*'] = hoy; await guardarEstado(est);
       await avisar(`👍 Aprobado${m[1] ? ' para +' + m[1] : ' todo lo de hoy'}. Sale entre 9:30 y 12:00${minutoLima() >= 12 * 60 ? ' (hoy ya pasó la hora: aplica solo a hoy, mañana se vuelve a pedir)' : ''}.`);
       if (ACTIVO) despachar().catch(e => console.error(e.message));
       return true;
     }
-    if ((m = t.match(/^\/seg\s+(on|off)\s+\+?(\d{9,15})$/i))) {
+    if ((m = t.match(/^\/seg\s+(on|off)\s+\+?(\d{9,15}|[A-Z]{2}\.[A-Za-z0-9.]{6,})$/i))) {
       const negs = await deTel(m[2]);
       if (!negs.length) { await avisar(`No encuentro negocios abiertos con WhatsApp ${m[2]} en HubSpot.`); return true; }
       const on = m[1].toLowerCase() === 'on';
@@ -277,7 +277,7 @@ function crear(deps) {
       await avisar(`🤝 Seguimiento automático ${on ? 'ENCENDIDO' : 'APAGADO (y cola borrada)'} para +${m[2]}: ${negs.map(d => d.dealname).join(' · ')}`);
       return true;
     }
-    if ((m = t.match(/^\/ganado\s+\+?(\d{9,15})(?:\s+(.+))?$/i))) {
+    if ((m = t.match(/^\/ganado\s+\+?(\d{9,15}|[A-Z]{2}\.[A-Za-z0-9.]{6,})(?:\s+(.+))?$/i))) {
       const negs = await deTel(m[1]); const q = (m[2] || '').trim().toLowerCase();
       const f = q ? negs.filter(d => d.id === q || (d.codigo_cotizacion || '').toLowerCase().includes(q) || (d.dealname || '').toLowerCase().includes(q)) : negs;
       if (!f.length) { await avisar(`No encuentro negocios abiertos de +${m[1]}${q ? ' con "' + q + '"' : ''}.`); return true; }
@@ -287,14 +287,14 @@ function crear(deps) {
       await avisar(`🏆 ¡Ganado! ${f[0].dealname}${f[0].amount ? ' · S/ ' + Number(f[0].amount).toLocaleString('es-PE') : ''}\n${urlNegocio(f[0].id)}`);
       return true;
     }
-    if ((m = t.match(/^\/perdido\s+\+?(\d{9,15})\s+([\s\S]+)$/i))) {
+    if ((m = t.match(/^\/perdido\s+\+?(\d{9,15}|[A-Z]{2}\.[A-Za-z0-9.]{6,})\s+([\s\S]+)$/i))) {
       const negs = await deTel(m[1]);
       if (!negs.length) { await avisar(`No encuentro negocios abiertos de +${m[1]}.`); return true; }
       for (const d of negs) await hs.actualizar(d.id, { dealstage: ETAPA.perdido, closed_lost_reason: m[2].trim().slice(0, 250), seguimiento_automatico: 'no', whatsapp_pendiente: '', whatsapp_pendiente_fecha: '', whatsapp_pendiente_plantilla: '' });
       await avisar(`❌ Perdido (${m[2].trim()}): ${negs.map(d => d.dealname).join(' · ')}`);
       return true;
     }
-    if ((m = t.match(/^\/fecha\s+\+?(\d{9,15})\s+(\d{1,2})[-/](\d{1,2})(?:[-/](\d{2,4}))?$/i))) {
+    if ((m = t.match(/^\/fecha\s+\+?(\d{9,15}|[A-Z]{2}\.[A-Za-z0-9.]{6,})\s+(\d{1,2})[-/](\d{1,2})(?:[-/](\d{2,4}))?$/i))) {
       const negs = (await deTel(m[1])).filter(d => ETAPAS_SEGUIMIENTO.includes(d.dealstage));
       if (!negs.length) { await avisar(`No encuentro cotizaciones abiertas de +${m[1]}.`); return true; }
       const anio = m[4] ? (m[4].length === 2 ? 2000 + Number(m[4]) : Number(m[4])) : Number(hoy.slice(0, 4));
