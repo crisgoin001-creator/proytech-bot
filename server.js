@@ -1834,6 +1834,21 @@ app.get('/lectura/adjunto', async (req, res) => {
 });
 // Ensayo del agente de seguimiento (no envía ni escribe nada): qué haría hoy con cada cotización
 app.get('/lectura/seguimiento', async (req, res) => { if (!lecturaOk(req)) return res.sendStatus(403); try { res.json({ activo: seg.activo, hubspot: seg.conHubSpot, cola: seg.conHubSpot ? (await seg.colaDeHoy()).map(c => ({ tel: c.tel, nombre: c.nombre, proyecto: c.proyecto, plantilla: c.plantilla, bloqueado: c.bloqueado, texto_valido: c.texto ? (seg.validarTexto(c.texto) || 'ok') : null })) : [] }); } catch (e) { res.status(200).json({ activo: seg.activo, hubspot: seg.conHubSpot, error: e.message }); } });
+// Entregas fallidas (p. ej. 131049 límite de marketing de Meta, 131050 usuario bloqueó marketing): las lee el Agente Comercial
+const RUTA_FALLIDAS = '_estado/entregas_fallidas.json';
+let fallidasCache = null;
+async function registrarFallida(f) {
+  if (!fallidasCache) fallidasCache = (await db.cargarJSON(RUTA_FALLIDAS)) || [];
+  fallidasCache.push(f);
+  fallidasCache = fallidasCache.slice(-300);
+  await db.guardarJSON(RUTA_FALLIDAS, fallidasCache);
+}
+app.get('/lectura/entregas', async (req, res) => {
+  if (!lecturaOk(req)) return res.sendStatus(403);
+  if (!fallidasCache) fallidasCache = (await db.cargarJSON(RUTA_FALLIDAS)) || [];
+  const desde = Date.now() - Math.min(720, Number(req.query.horas) || 72) * 36e5;
+  res.json({ fallidas: fallidasCache.filter(f => Date.parse(f.fecha) >= desde) });
+});
 app.get('/lectura/consultas', async (req, res) => { if (!lecturaOk(req)) return res.sendStatus(403); res.json(await db.consultasAbiertas()); });
 
 require('./bandeja')(app, { db, sesiones, obtenerSesion, guardarSesion, responderManual, INBOX_KEY, PAUSA_HORAS });
@@ -1902,7 +1917,11 @@ app.post('/webhook', (req, res) => {
       if (change.field && change.field !== 'messages') continue; // history / smb_app_state_sync: se ignoran
       const contactos = value.contacts || [];
       for (const st of value.statuses || []) {
-        if (st.status === 'failed') console.error(JSON.stringify({ evento: 'entrega_fallida', to: st.recipient_id || st.recipient_user_id, error: st.errors?.[0]?.code, detalle: st.errors?.[0]?.title || st.errors?.[0]?.message }));
+        if (st.status === 'failed') {
+          const f = { fecha: new Date().toISOString(), to: st.recipient_id || st.recipient_user_id, msg_id: st.id, error: st.errors?.[0]?.code, detalle: st.errors?.[0]?.title || st.errors?.[0]?.message };
+          console.error(JSON.stringify({ evento: 'entrega_fallida', ...f }));
+          registrarFallida(f).catch(e => console.error('Registro fallida:', e.message));
+        }
       }
       for (const msg of value.messages || []) {
         const contacto = contactos.find(c => (msg.from && c.wa_id === msg.from) || (msg.from_user_id && c.user_id === msg.from_user_id)) || contactos[0];
