@@ -43,8 +43,13 @@ const PLANTILLAS_EXTRA_DEF = [
   ['consulta_tecnica_cotizacion', 'UTILITY', 'Hola {{1}}, le saluda Christian Gordillo de ProyTech Automatización. Revisamos su solicitud de {{2}} y tenemos algunas consultas técnicas para cotizarle con precisión. ¿Se las podemos enviar por este medio?', ['Wilder', 'los tableros de Uchiza'], false],
   ['envio_cotizacion', 'UTILITY', 'Hola {{1}}, le enviamos a su correo la cotización de {{2}}. Si tiene alguna consulta sobre el alcance, con gusto la revisamos juntos.', ['Wilder', 'los tableros de Uchiza'], false],
   ['seguimiento_cotizacion_2b', 'UTILITY', 'Hola {{1}}, ¿hay algo que podamos aclarar o ajustar en la cotización de {{2}} para ayudarle a avanzar? Quedamos atentos.', ['Diego', 'los tableros de Morropón'], true],
-  ['academy_nuevo_grupo', 'MARKETING', 'Hola {{1}}, le escribe Christian de ProyTech Academy. Estamos abriendo un nuevo grupo del curso de PLC Siemens con práctica en tablero real. ¿Le comparto las fechas y el horario?', ['Walter'], false]
+  ['academy_nuevo_grupo', 'MARKETING', 'Hola {{1}}, le escribe Christian de ProyTech Academy. Estamos abriendo un nuevo grupo del curso de PLC Siemens con práctica en tablero real. ¿Le comparto las fechas y el horario?', ['Walter'], false],
+  // Academy · captación y reactivación (Christian, 09-dic-2026): sin precios ni fechas en el texto fijo
+  ['academy_reactivacion', 'MARKETING', 'Hola {{1}}, le escribe Christian de ProyTech Academy. Hace unas semanas nos consultó por el curso de PLC Siemens con TIA Portal. Estamos armando el próximo grupo, con práctica en tablero real y pocos cupos. ¿Le gustaría que le reserve un lugar?', ['Walter'], false],
+  ['academy_demo_invitacion', 'MARKETING', 'Hola {{1}}, le invitamos a una clase demostrativa gratuita del curso de PLC Siemens de ProyTech Academy. Verá en vivo el tablero, el PLC y la programación en TIA Portal, y resolvemos sus dudas. ¿Le gustaría asistir?', ['Walter'], false],
+  ['academy_separa_vacante', 'MARKETING', 'Hola {{1}}, quedan pocos cupos para el próximo grupo del curso de PLC Siemens: trabajamos con máximo 2 personas por estación para que todos practiquen. Si desea asegurar su lugar, puede separar su vacante por este medio. ¿Le enviamos los datos?', ['Walter'], false]
 ];
+const ACADEMY_PLANTILLAS = ['academy_nuevo_grupo', 'academy_reactivacion', 'academy_demo_invitacion', 'academy_separa_vacante'];
 const PLANTILLAS_EXTRA = PLANTILLAS_EXTRA_DEF.map(([name, category, text, ej, botones]) => ({ name, category, language: 'es', components: [
   { type: 'BODY', text, example: { body_text: [ej] } },
   ...(botones ? [{ type: 'BUTTONS', buttons: Object.values(BOTONES).map(t => ({ type: 'QUICK_REPLY', text: t })) }] : [])] }));
@@ -97,6 +102,16 @@ function clienteHubSpot() {
       catch (e) { const m = e.response?.data?.message || e.message; console.error('HubSpot buscar:', e.response?.status, m); throw new Error(`HubSpot ${e.response?.status || ''}: ${String(m).slice(0, 200)}`); }
     },
     async actualizar(id, properties) { await hs.patch(`/crm/v3/objects/deals/${id}`, { properties }); },
+    async contactosAcademy(hastaMs) {
+      const r = await hs.post('/crm/v3/objects/contacts/search', { filterGroups: [{ filters: [{ propertyName: 'academy_wa_plantilla', operator: 'HAS_PROPERTY' }, { propertyName: 'academy_wa_fecha', operator: 'LTE', value: String(hastaMs) }] }],
+        properties: ['firstname', 'academy_wa_tel', 'academy_wa_plantilla', 'academy_wa_fecha', 'academy_wa_toques', 'etapa_academy', 'phone', 'mobilephone'], limit: 100 });
+      return r.data.results.map(plano);
+    },
+    async actualizarContacto(id, properties) { await hs.patch(`/crm/v3/objects/contacts/${id}`, { properties }); },
+    async notaContacto(id, texto) {
+      try { await hs.post('/crm/v3/objects/notes', { properties: { hs_note_body: texto, hs_timestamp: new Date().toISOString() }, associations: [{ to: { id }, types: [{ associationCategory: 'HUBSPOT_DEFINED', associationTypeId: 202 }] }] }); }
+      catch (e) { console.error('HubSpot nota contacto:', JSON.stringify(e.response?.data?.message || e.message).slice(0, 200)); }
+    },
     async nota(id, texto) {
       try { await hs.post('/crm/v3/objects/notes', { properties: { hs_note_body: texto, hs_timestamp: new Date().toISOString() }, associations: [{ to: { id }, types: [{ associationCategory: 'HUBSPOT_DEFINED', associationTypeId: 214 }] }] }); }
       catch (e) { console.error('HubSpot nota:', JSON.stringify(e.response?.data?.message || e.message).slice(0, 200)); }
@@ -198,10 +213,43 @@ function crear(deps) {
       informe.push(`${r.ok ? '✅' : '⛔'} ${item.nombre} (+${item.tel}) — ${item.proyecto}${r.ok ? ' · ' + (r.modo === 'texto' ? 'texto' : item.plantilla) : ' · NO enviado: ' + r.motivo}`);
       await new Promise(res => setTimeout(res, 2000));
     }
+    // Academy: plantillas que Alma dejó programadas en el contacto (Christian aprueba, el bot envía)
+    const infAca = [];
+    if (hs.contactosAcademy) {
+      let lista = [];
+      try { lista = await hs.contactosAcademy(Date.parse(hoy + 'T00:00:00Z')); } catch (e) { console.error('Academy cola:', e.response?.status, e.message); }
+      for (const c of lista.slice(0, 15)) {
+        const pl = String(c.academy_wa_plantilla || '').trim();
+        const tel = String(c.academy_wa_tel || c.mobilephone || c.phone || '').replace(/[^\dA-Za-z.]/g, '');
+        if (!ACADEMY_PLANTILLAS.includes(pl) || !telValido(tel)) { infAca.push(`⛔ ${c.firstname || 'contacto ' + c.id} — plantilla o número no válido (${pl || 'vacía'} · ${tel || 'sin número'})`); continue; }
+        if (est.enviados[tel] === hoy) continue;
+        const s = await deps.obtenerSesion(tel);
+        if (s.pausadoHasta && s.pausadoHasta > Date.now()) { infAca.push(`⛔ ${c.firstname || tel} — Christian está atendiendo el chat`); continue; }
+        const msgs = await db.mensajesConFecha(tel, 20);
+        const ultNuestro = Math.max(0, ...msgs.filter(m => m.rol !== 'user').map(m => Date.parse(m.creado) || 0));
+        if (ultNuestro && Date.now() - ultNuestro < 36 * 36e5) { infAca.push(`⛔ ${c.firstname || tel} — se le escribió hace menos de 36 h`); continue; }
+        const nombre = primerNombre(c.firstname);
+        deps.aprobados.add(tel);
+        let ok = false;
+        try { ok = await deps.enviarPlantilla(tel, pl, nombre, []); } finally { deps.aprobados.delete(tel); }
+        est.enviados[tel] = hoy;
+        if (!ok) { infAca.push(`⛔ ${nombre} (+${tel}) — ${pl}: error de envío (¿plantilla aún en revisión de Meta?)`); continue; }
+        const registro = `[Plantilla ${pl} · Academy]`;
+        await db.guardarMensaje(tel, 'assistant', registro);
+        s.historial = [...(s.historial || []), { role: 'assistant', content: registro }].slice(-30); await deps.guardarSesion(s);
+        try {
+          await hs.actualizarContacto(c.id, { academy_wa_plantilla: '', academy_wa_fecha: '', academy_wa_toques: String((Number(c.academy_wa_toques) || 0) + 1), proximo_paso_academy: `${hoy}: bot envió ${pl}; esperar respuesta` });
+          await hs.notaContacto(c.id, `Academy por WhatsApp (bot 972): plantilla ${pl}`);
+        } catch (e) { console.error('HubSpot Academy tras envío', c.id, e.message); }
+        infAca.push(`✅ ${nombre} (+${tel}) — ${pl}`);
+        await new Promise(res => setTimeout(res, 2000));
+      }
+    }
     for (const k of Object.keys(est.modoCot || {})) if (est.modoCot[k].hasta < Date.now()) delete est.modoCot[k];
     await guardarEstado(est); cacheEst = null;
     if (informe.length) await avisar(`🤝 *Seguimientos de hoy*\n${informe.join('\n')}`);
-    return { enviados: informe.filter(x => x.startsWith('✅')).length };
+    if (infAca.length) await avisar(`🎓 *Academy por WhatsApp*\n${infAca.join('\n')}`);
+    return { enviados: informe.filter(x => x.startsWith('✅')).length + infAca.filter(x => x.startsWith('✅')).length };
   }
 
   // A las 9:00 le muestra a Christian la cola del día (si hace falta su aprobación)
