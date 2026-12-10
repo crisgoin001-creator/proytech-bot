@@ -815,6 +815,10 @@ async function registrarEcoManual(eco) {
   // Lo que Christian responde a mano también entra al embudo de seguimiento
   if (!s.linea) s.linea = detectarLinea(texto) || detectarLinea(ultimoMensajeCliente(s));
   if (s.etapa === 'nuevo') s.etapa = 'perfilando';
+  // Si Christian respondió a mano desde el 972, la consulta de ese cliente queda atendida (no sigue "abierta")
+  s.pendiente = null;
+  for (const [idc, pc] of pendientes) if (pc.tel === tel) pendientes.delete(idc);
+  await db.cerrarConsultasDe(tel).catch(e => console.error('Error cerrando consultas:', e.message));
   if (!s.proximoSeguimiento && ETAPAS_ACTIVAS.includes(s.etapa)) s.proximoSeguimiento = Date.now() + PRIMER_SEG_MIN * 60000;
   const yaPausado = s.pausadoHasta && s.pausadoHasta > Date.now();
   s.pausadoHasta = Date.now() + PAUSA_HORAS * HORA;
