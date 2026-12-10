@@ -46,10 +46,10 @@ const PLANTILLAS_EXTRA_DEF = [
   ['academy_nuevo_grupo', 'MARKETING', 'Hola {{1}}, le escribe Christian de ProyTech Academy. Estamos abriendo un nuevo grupo del curso de PLC Siemens con práctica en tablero real. ¿Le comparto las fechas y el horario?', ['Walter'], false],
   // Academy · captación y reactivación (Christian, 09-dic-2026): sin precios ni fechas en el texto fijo
   ['academy_reactivacion', 'MARKETING', 'Hola {{1}}, le escribe Christian de ProyTech Academy. Hace unas semanas nos consultó por el curso de PLC Siemens con TIA Portal. Estamos armando el próximo grupo, con práctica en tablero real y pocos cupos. ¿Le gustaría que le reserve un lugar?', ['Walter'], false],
-  ['academy_demo_invitacion', 'MARKETING', 'Hola {{1}}, le invitamos a una clase demostrativa gratuita del curso de PLC Siemens de ProyTech Academy. Verá en vivo el tablero, el PLC y la programación en TIA Portal, y resolvemos sus dudas. ¿Le gustaría asistir?', ['Walter'], false],
+  ['academy_visita_laboratorio', 'MARKETING', 'Hola {{1}}, le invitamos a conocer sin costo el laboratorio de ProyTech Academy en Surquillo. Verá los tableros, el PLC Siemens y la pantalla HMI con los que va a practicar, y le explicamos qué aprenderá en el curso. ¿Qué día le acomoda venir?', ['Walter'], false],
   ['academy_separa_vacante', 'MARKETING', 'Hola {{1}}, quedan pocos cupos para el próximo grupo del curso de PLC Siemens: trabajamos con máximo 2 personas por estación para que todos practiquen. Si desea asegurar su lugar, puede separar su vacante por este medio. ¿Le enviamos los datos?', ['Walter'], false]
 ];
-const ACADEMY_PLANTILLAS = ['academy_nuevo_grupo', 'academy_reactivacion', 'academy_demo_invitacion', 'academy_separa_vacante'];
+const ACADEMY_PLANTILLAS = ['academy_nuevo_grupo', 'academy_reactivacion', 'academy_visita_laboratorio', 'academy_separa_vacante'];
 const PLANTILLAS_EXTRA = PLANTILLAS_EXTRA_DEF.map(([name, category, text, ej, botones]) => ({ name, category, language: 'es', components: [
   { type: 'BODY', text, example: { body_text: [ej] } },
   ...(botones ? [{ type: 'BUTTONS', buttons: Object.values(BOTONES).map(t => ({ type: 'QUICK_REPLY', text: t })) }] : [])] }));
