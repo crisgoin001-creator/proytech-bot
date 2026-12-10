@@ -48,6 +48,7 @@ const PLANTILLAS_EXTRA_DEF = [
 const PLANTILLAS_EXTRA = PLANTILLAS_EXTRA_DEF.map(([name, category, text, ej, botones]) => ({ name, category, language: 'es', components: [
   { type: 'BODY', text, example: { body_text: [ej] } },
   ...(botones ? [{ type: 'BUTTONS', buttons: Object.values(BOTONES).map(t => ({ type: 'QUICK_REPLY', text: t })) }] : [])] }));
+const PRECOT = ['datos_cliente_cotizacion', 'consulta_tecnica_cotizacion'];  // antes de cotizar: el texto aprobado sale solo cuando el cliente responde
 const N_PARAMS = Object.fromEntries([...PLANTILLAS_SEG, ...PLANTILLAS_EXTRA].map(t => [t.name, (t.components[0].text.match(/\{\{\d\}\}/g) || []).length]));
 
 // Respuestas FIJAS del bot (nunca generadas por IA)
@@ -122,7 +123,8 @@ function crear(deps) {
   // Cola de hoy agrupada por cliente (un mensaje por WhatsApp)
   async function colaDeHoy() {
     const hoy = fechaLima();
-    const lista = await hs.buscar([{ propertyName: 'dealstage', operator: 'IN', values: ETAPAS_SEGUIMIENTO }, { propertyName: 'whatsapp_pendiente_fecha', operator: 'LTE', value: String(Date.parse(hoy + 'T00:00:00Z')) }]);
+    const lista = (await hs.buscar([{ propertyName: 'dealstage', operator: 'IN', values: ETAPAS_ABIERTAS }, { propertyName: 'whatsapp_pendiente_fecha', operator: 'LTE', value: String(Date.parse(hoy + 'T00:00:00Z')) }]))
+      .filter(d => ETAPAS_SEGUIMIENTO.includes(d.dealstage) || PRECOT.includes(d.whatsapp_pendiente_plantilla));
     const g = new Map();
     for (const d of lista) {
       if (!d.whatsapp_pendiente_plantilla && !d.whatsapp_pendiente) continue;
@@ -155,7 +157,8 @@ function crear(deps) {
     const errTexto = item.texto ? validarTexto(item.texto) : 'sin texto';
     deps.aprobados.add(item.tel);
     try {
-      if (TEXTO_LIBRE && ventana && !errTexto) { modo = 'texto'; ok = !!(await deps.enviarWhatsApp(item.tel, item.texto.trim())); registro = item.texto.trim(); }
+      if (PRECOT.includes(item.plantilla) && ventana && item.texto) { modo = 'texto'; ok = !!(await deps.enviarWhatsApp(item.tel, item.texto.trim())); registro = item.texto.trim(); }
+      else if (TEXTO_LIBRE && ventana && !errTexto) { modo = 'texto'; ok = !!(await deps.enviarWhatsApp(item.tel, item.texto.trim())); registro = item.texto.trim(); }
       else {
         const extras = [item.proyecto, item.fechaEnvio].slice(0, Math.max(0, (N_PARAMS[item.plantilla] || 2) - 1));
         ok = await deps.enviarPlantilla(item.tel, item.plantilla, item.nombre, extras);
@@ -167,10 +170,12 @@ function crear(deps) {
     await db.guardarMensaje(item.tel, 'assistant', registro);
     s.historial = [...(s.historial || []), { role: 'assistant', content: registro }].slice(-30);
     await deps.guardarSesion(s);
-    est.modoCot = est.modoCot || {}; est.modoCot[item.tel] = { hasta: Date.now() + MODO_COTIZACION_DIAS * 864e5, acuse: 0, nombre: item.nombre };
+    const esperaRespuesta = PRECOT.includes(item.plantilla) && modo === 'plantilla' && !!item.texto;
+    if (esperaRespuesta) { est.pendTexto = est.pendTexto || {}; est.pendTexto[item.tel] = { texto: item.texto.trim(), ids: item.negocios.map(d => d.id), nombre: item.nombre, hasta: Date.now() + 10 * 864e5 }; cacheEst = null; }
+    else { est.modoCot = est.modoCot || {}; est.modoCot[item.tel] = { hasta: Date.now() + MODO_COTIZACION_DIAS * 864e5, acuse: 0, nombre: item.nombre }; }
     for (const d of item.negocios) {
       try {
-        await hs.actualizar(d.id, { whatsapp_pendiente: '', whatsapp_pendiente_fecha: '', whatsapp_pendiente_plantilla: '',
+        await hs.actualizar(d.id, { whatsapp_pendiente: esperaRespuesta ? d.whatsapp_pendiente : '', whatsapp_pendiente_fecha: '', whatsapp_pendiente_plantilla: '',
           toques_seguimiento: String((Number(d.toques_seguimiento) || 0) + 1), ultimo_contacto: `${hoy} WhatsApp (bot): ${modo === 'texto' ? 'seguimiento en texto' : 'plantilla ' + item.plantilla}` });
         await hs.nota(d.id, `Seguimiento por WhatsApp (bot 972, ${modo}):\n${registro}`);
       } catch (e) { console.error('HubSpot tras envío', d.id, e.message); }
@@ -256,6 +261,15 @@ function crear(deps) {
   let cacheEst = null, cacheTs = 0;
   async function modoCotizacion(tel, texto, s) {
     if (!cacheEst || Date.now() - cacheTs > 60000) { cacheEst = await estado(); cacheTs = Date.now(); }
+    const pt = cacheEst.pendTexto?.[tel];
+    if (pt && pt.hasta > Date.now()) {
+      const est = await estado(); delete est.pendTexto[tel]; await guardarEstado(est); cacheEst = null;
+      await responderFijo(tel, texto, pt.texto, s, false);
+      for (const id of pt.ids || []) { try { await hs.actualizar(id, { whatsapp_pendiente: '', ultimo_contacto: `${fechaLima()} WhatsApp (bot): texto aprobado enviado tras respuesta del cliente` }); await hs.nota(id, `Texto aprobado enviado por el bot 972 al responder el cliente:\n${pt.texto}`); } catch (e) { console.error('HubSpot pendTexto', e.message); } }
+      await avisar(`✅ ${pt.nombre || tel} (+${tel}) respondió y le envié el texto aprobado:\n"${pt.texto.slice(0, 300)}${pt.texto.length > 300 ? '…' : ''}"\nSus respuestas te llegan aquí.`);
+      const est2 = await estado(); est2.modoCot = est2.modoCot || {}; est2.modoCot[tel] = { hasta: Date.now() + MODO_COTIZACION_DIAS * 864e5, acuse: Date.now(), nombre: pt.nombre }; await guardarEstado(est2); cacheEst = null;
+      return true;
+    }
     const mc = cacheEst.modoCot?.[tel];
     if (!mc || mc.hasta < Date.now()) return false;
     if (!mc.acuse || Date.now() - mc.acuse > 24 * 36e5) {
