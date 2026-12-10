@@ -23,7 +23,8 @@ const ETAPAS_SEGUIMIENTO = [ETAPA.visita, ETAPA.enviada, ETAPA.negociacion];
 const ETAPAS_ABIERTAS = [ETAPA.interesado, ETAPA.cita, ...ETAPAS_SEGUIMIENTO];
 const PROPS = ['dealname', 'dealstage', 'amount', 'codigo_cotizacion', 'whatsapp_cliente', 'nombre_contacto', 'fecha_envio_cotizacion', 'seguimiento_automatico',
   'toques_seguimiento', 'whatsapp_pendiente', 'whatsapp_pendiente_fecha', 'whatsapp_pendiente_plantilla', 'fecha_acordada_cliente'];
-const PLANTILLAS_VALIDAS = ['seguimiento_cotizacion_1', 'seguimiento_cotizacion_2', 'seguimiento_cotizacion_cierre', 'seguimiento_cotizacion_mensual'];
+const PLANTILLAS_VALIDAS = ['seguimiento_cotizacion_1', 'seguimiento_cotizacion_2', 'seguimiento_cotizacion_2b', 'seguimiento_cotizacion_cierre', 'seguimiento_cotizacion_mensual',
+  'consulta_tecnica_cotizacion', 'datos_cliente_cotizacion', 'envio_cotizacion'];
 const BOTONES = { revision: 'Sigue en revisión', llamar: 'Llámenme', no: 'Ya no lo necesito' };
 
 // Plantillas de Meta: texto FIJO (no puede decir tonterías). Se crean solo con SEG_PLANTILLAS=si.
@@ -35,6 +36,19 @@ const PLANTILLAS_SEG = [
 ].map(([name, text, ej]) => ({ name, category: 'UTILITY', language: 'es', components: [
   { type: 'BODY', text, example: { body_text: [ej] } },
   { type: 'BUTTONS', buttons: Object.values(BOTONES).map(t => ({ type: 'QUICK_REPLY', text: t })) }] }));
+
+// Plantillas estándar del ciclo de cotización y Academy (Christian, 09-dic-2026). Se mandan solas a revisión de Meta al arrancar el bot.
+const PLANTILLAS_EXTRA_DEF = [
+  ['datos_cliente_cotizacion', 'UTILITY', 'Hola {{1}}, le saluda Christian Gordillo de ProyTech Automatización. Para preparar la cotización de {{2}} necesitamos confirmar sus datos: razón social y RUC, correo y teléfono de contacto. ¿Nos los puede compartir por aquí?', ['Wilder', 'los tableros de Uchiza'], false],
+  ['consulta_tecnica_cotizacion', 'UTILITY', 'Hola {{1}}, le saluda Christian Gordillo de ProyTech Automatización. Revisamos su solicitud de {{2}} y tenemos algunas consultas técnicas para cotizarle con precisión. ¿Se las podemos enviar por este medio?', ['Wilder', 'los tableros de Uchiza'], false],
+  ['envio_cotizacion', 'UTILITY', 'Hola {{1}}, le enviamos a su correo la cotización de {{2}}. Si tiene alguna consulta sobre el alcance, con gusto la revisamos juntos.', ['Wilder', 'los tableros de Uchiza'], false],
+  ['seguimiento_cotizacion_2b', 'UTILITY', 'Hola {{1}}, ¿hay algo que podamos aclarar o ajustar en la cotización de {{2}} para ayudarle a avanzar? Quedamos atentos.', ['Diego', 'los tableros de Morropón'], true],
+  ['academy_nuevo_grupo', 'MARKETING', 'Hola {{1}}, le escribe Christian de ProyTech Academy. Estamos abriendo un nuevo grupo del curso de PLC Siemens con práctica en tablero real. ¿Le comparto las fechas y el horario?', ['Walter'], false]
+];
+const PLANTILLAS_EXTRA = PLANTILLAS_EXTRA_DEF.map(([name, category, text, ej, botones]) => ({ name, category, language: 'es', components: [
+  { type: 'BODY', text, example: { body_text: [ej] } },
+  ...(botones ? [{ type: 'BUTTONS', buttons: Object.values(BOTONES).map(t => ({ type: 'QUICK_REPLY', text: t })) }] : [])] }));
+const N_PARAMS = Object.fromEntries([...PLANTILLAS_SEG, ...PLANTILLAS_EXTRA].map(t => [t.name, (t.components[0].text.match(/\{\{\d\}\}/g) || []).length]));
 
 // Respuestas FIJAS del bot (nunca generadas por IA)
 const TXT = {
@@ -143,7 +157,7 @@ function crear(deps) {
     try {
       if (TEXTO_LIBRE && ventana && !errTexto) { modo = 'texto'; ok = !!(await deps.enviarWhatsApp(item.tel, item.texto.trim())); registro = item.texto.trim(); }
       else {
-        const extras = item.plantilla === 'seguimiento_cotizacion_1' ? [item.proyecto, item.fechaEnvio] : [item.proyecto];
+        const extras = [item.proyecto, item.fechaEnvio].slice(0, Math.max(0, (N_PARAMS[item.plantilla] || 2) - 1));
         ok = await deps.enviarPlantilla(item.tel, item.plantilla, item.nombre, extras);
         registro = `[Plantilla ${item.plantilla} · ${item.proyecto}]`;
       }
@@ -255,7 +269,18 @@ function crear(deps) {
   // ---------- Comandos de Christian ----------
   async function comando(texto) {
     const t = texto.trim(); let m;
-    if (!/^\/(seg|ganado|perdido|fecha)\b/i.test(t)) return false;
+    if (!/^\/(seg|ganado|perdido|fecha|plantilla)\b/i.test(t)) return false;
+    // /plantilla <nombre> 51XXXXXXXXX <Nombre> [proyecto]  → envía una plantilla aprobada a un número (solo Christian)
+    if ((m = t.match(/^\/plantilla\s+([a-z0-9_]+)\s+\+?(\d{9,15})\s+(\S+)(?:\s+(.+))?$/i))) {
+      const nm = m[1].toLowerCase(), n = N_PARAMS[nm];
+      if (!n) { await avisar(`No existe la plantilla ${nm}. Opciones: ${Object.keys(N_PARAMS).join(', ')}`); return true; }
+      const extras = [m[4] || 'su proyecto'].slice(0, Math.max(0, n - 1));
+      let ok = false; deps.aprobados.add(m[2]);
+      try { ok = await deps.enviarPlantilla(m[2], nm, m[3], extras); } finally { deps.aprobados.delete(m[2]); }
+      await avisar(ok ? `✅ Plantilla ${nm} enviada a +${m[2]}.` : `⛔ No se pudo enviar ${nm} a +${m[2]} (¿aprobada por Meta?). Revisa /salud/plantillas.`);
+      return true;
+    }
+    if (/^\/plantilla\b/i.test(t)) { await avisar('Uso: /plantilla <nombre> 51XXXXXXXXX <Nombre> [proyecto]'); return true; }
     if (!hs) { await avisar('El seguimiento aún no tiene acceso a HubSpot: falta HUBSPOT_TOKEN en Render.'); return true; }
     const hoy = fechaLima();
     if (/^\/seg$/i.test(t)) {
@@ -321,6 +346,6 @@ function crear(deps) {
   return { tick, despachar, tieneNegocioAbierto, colaDeHoy, esBoton, boton, modoCotizacion, comando, validarTexto, activo: ACTIVO, conHubSpot: !!hs };
 }
 
-const AYUDA = 'Seguimiento de cotizaciones (cola del Agente Comercial):\n• /seg — cola de hoy\n• /seg ok · /seg ok 51XXXXXXXXX — aprobar envío\n• /seg off 51XXXXXXXXX · /seg on 51XXXXXXXXX\n• /ganado 51XXXXXXXXX [palabra]\n• /perdido 51XXXXXXXXX motivo\n• /fecha 51XXXXXXXXX dd-mm';
+const AYUDA = 'Seguimiento de cotizaciones (cola del Agente Comercial):\n• /seg — cola de hoy\n• /seg ok · /seg ok 51XXXXXXXXX — aprobar envío\n• /seg off 51XXXXXXXXX · /seg on 51XXXXXXXXX\n• /ganado 51XXXXXXXXX [palabra]\n• /perdido 51XXXXXXXXX motivo\n• /fecha 51XXXXXXXXX dd-mm\n• /plantilla <nombre> 51XXXXXXXXX <Nombre> [proyecto]';
 
-module.exports = { crear, PLANTILLAS_SEG, BOTONES, AYUDA, validarTexto, TXT };
+module.exports = { crear, PLANTILLAS_SEG, PLANTILLAS_EXTRA, BOTONES, AYUDA, validarTexto, TXT };

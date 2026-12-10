@@ -1954,9 +1954,9 @@ const PLANTILLAS = [
     text: 'Hola {{1}}, retomamos su consulta con ProyTech Automatización. Si aún le interesa, con gusto coordinamos el siguiente paso. Si ya no lo necesita, indíquenos y no volveremos a escribirle.',
     example: { body_text: [['Juan']] } }] },
 ];
-if (process.env.SEG_PLANTILLAS !== 'no') PLANTILLAS.push(...SEG.PLANTILLAS_SEG);
+if (process.env.SEG_PLANTILLAS !== 'no') PLANTILLAS.push(...SEG.PLANTILLAS_SEG, ...(SEG.PLANTILLAS_EXTRA || []));
 async function estadoPlantillas() {
-  const r = await axios.get(`${GRAPH}/${WABA_ID}/message_templates`, { params: { fields: 'name,status,category,rejected_reason', limit: 50 }, headers: { Authorization: `Bearer ${WHATSAPP_TOKEN}` } });
+  const r = await axios.get(`${GRAPH}/${WABA_ID}/message_templates`, { params: { fields: 'name,status,category,rejected_reason', limit: 100 }, headers: { Authorization: `Bearer ${WHATSAPP_TOKEN}` } });
   return r.data.data || [];
 }
 async function asegurarPlantillas() {
