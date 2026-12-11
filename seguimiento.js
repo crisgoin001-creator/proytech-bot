@@ -65,9 +65,9 @@ const N_PARAMS = Object.fromEntries([...PLANTILLAS_SEG, ...PLANTILLAS_EXTRA].map
 
 // Respuestas FIJAS del bot (nunca generadas por IA)
 const TXT = {
-  acuse: n => `Gracias, ${n}. Se lo paso a Christian y le responde a la brevedad.`,
+  acuse: n => `Gracias, ${n}. Lo revisamos y le respondemos a la brevedad.`,
   revision: n => `Gracias por confirmarnos, ${n}. ¿Para qué fecha aproximada estarían tomando la decisión? Así le escribimos en el momento oportuno.`,
-  llamar: n => `Gracias, ${n}. Le avisamos a Christian para que le llame.`,
+  llamar: n => `Gracias, ${n}. Lo coordinamos y le llamamos.`,
   no: n => `Entendido, ${n}. Gracias por avisarnos. Quedamos a su disposición para lo que necesite más adelante.`
 };
 
