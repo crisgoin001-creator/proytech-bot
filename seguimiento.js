@@ -24,7 +24,13 @@ const ETAPAS_ABIERTAS = [ETAPA.interesado, ETAPA.cita, ...ETAPAS_SEGUIMIENTO];
 const PROPS = ['dealname', 'dealstage', 'amount', 'codigo_cotizacion', 'whatsapp_cliente', 'nombre_contacto', 'fecha_envio_cotizacion', 'seguimiento_automatico',
   'toques_seguimiento', 'whatsapp_pendiente', 'whatsapp_pendiente_fecha', 'whatsapp_pendiente_plantilla', 'fecha_acordada_cliente'];
 const PLANTILLAS_VALIDAS = ['seguimiento_cotizacion_1', 'seguimiento_cotizacion_2', 'seguimiento_cotizacion_2b', 'seguimiento_cotizacion_cierre', 'seguimiento_cotizacion_mensual',
-  'consulta_tecnica_cotizacion', 'datos_cliente_cotizacion', 'envio_cotizacion'];
+  'consulta_tecnica_cotizacion', 'datos_cliente_cotizacion', 'envio_cotizacion',
+  'seguimiento_cotizacion_1_v2', 'seguimiento_cotizacion_2_v2', 'seguimiento_cotizacion_2b_v2', 'seguimiento_cotizacion_cierre_v2', 'seguimiento_cotizacion_mensual_v2'];
+// Paso 2 (11-dic-2026, Meta aprobó las _v2): el seguimiento sale con las plantillas SIN botones. SEG_V2=no vuelve a las viejas.
+const USAR_V2 = process.env.SEG_V2 !== 'no';
+const A_V2 = { seguimiento_cotizacion_1: 'seguimiento_cotizacion_1_v2', seguimiento_cotizacion_2: 'seguimiento_cotizacion_2_v2', seguimiento_cotizacion_2b: 'seguimiento_cotizacion_2b_v2',
+  seguimiento_cotizacion_cierre: 'seguimiento_cotizacion_cierre_v2', seguimiento_cotizacion_mensual: 'seguimiento_cotizacion_mensual_v2' };
+const aV2 = p => (USAR_V2 && A_V2[p]) || p;
 const BOTONES = { revision: 'Sigue en revisión', llamar: 'Llámenme', no: 'Ya no lo necesito' };
 
 // Plantillas de Meta: texto FIJO (no puede decir tonterías). Se crean solo con SEG_PLANTILLAS=si.
@@ -155,7 +161,7 @@ function crear(deps) {
       if (!g.has(k)) g.set(k, []); g.get(k).push(d);
     }
     return [...g.entries()].map(([tel, negocios]) => {
-      const pl = negocios.map(d => d.whatsapp_pendiente_plantilla).find(p => PLANTILLAS_VALIDAS.includes(p)) || 'seguimiento_cotizacion_1';
+      const pl = aV2(negocios.map(d => d.whatsapp_pendiente_plantilla).find(p => PLANTILLAS_VALIDAS.includes(p)) || 'seguimiento_cotizacion_1');
       const envio = negocios.map(d => d.fecha_envio_cotizacion).filter(Boolean).sort().pop();
       return { tel, negocios, nombre: primerNombre(negocios[0].nombre_contacto), proyecto: unir(negocios.map(nombreCorto)), plantilla: pl,
         fechaEnvio: fechaLarga(envio) || 'días pasados', texto: negocios.map(d => d.whatsapp_pendiente).find(Boolean) || '',
