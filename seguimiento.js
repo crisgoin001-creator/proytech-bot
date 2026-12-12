@@ -53,6 +53,8 @@ const PLANTILLAS_EXTRA_DEF = [
   // Academy · captación y reactivación (Christian, 09-dic-2026): sin precios ni fechas en el texto fijo
   ['academy_reactivacion', 'MARKETING', 'Hola {{1}}, le escribe Christian de ProyTech Academy. Hace unas semanas nos consultó por el curso de PLC Siemens con TIA Portal. Estamos armando el próximo grupo, con práctica en tablero real y pocos cupos. ¿Le gustaría que le reserve un lugar?', ['Walter'], false],
   ['academy_visita_laboratorio', 'MARKETING', 'Hola {{1}}, le invitamos a conocer sin costo el laboratorio de ProyTech Academy en Surquillo. Verá los tableros, el PLC Siemens y la pantalla HMI con los que va a practicar, y le explicamos qué aprenderá en el curso. ¿Qué día le acomoda venir?', ['Walter'], false],
+  // 2.o y ultimo intento Academy (Christian 12-dic-2026 13:06, aca-1212-plantilla-ultimo-intento): HubSpot la programa para el mar 15-dic
+  ['academy_visita_ultimo_intento', 'MARKETING', 'Hola, {{1}}. Le escribimos de ProyTech Academy por el curso de PLC Siemens que nos consultó. Le invitamos a una visita gratuita a nuestro laboratorio en Surquillo para que vea los tableros con PLC y pantalla HMI donde se practica, 2 personas por estación. ¿Le gustaría coordinar una visita? Respóndanos Sí o No.', ['Walter'], false],
   ['academy_separa_vacante', 'MARKETING', 'Hola {{1}}, quedan pocos cupos para el próximo grupo del curso de PLC Siemens: trabajamos con máximo 2 personas por estación para que todos practiquen. Si desea asegurar su lugar, puede separar su vacante por este medio. ¿Le enviamos los datos?', ['Walter'], false],
   // Seguimiento SIN botones (Christian, 11-dic-2026: "se nota muy bot, que sea solo mensajes"). Paso 1: solo se mandan a revisión de Meta.
   // Paso 2 (cuando Meta las apruebe): usar las _v2 en lugar de las viejas; las respuestas en texto libre (sí/llamar/no) ya se detectan.
@@ -62,7 +64,7 @@ const PLANTILLAS_EXTRA_DEF = [
   ['seguimiento_cotizacion_cierre_v2', 'UTILITY', 'Hola {{1}}, si ya no necesita la cotización de {{2}}, indíquenos y no volveremos a escribirle. ¿La seguimos o la dejamos en pausa por ahora?', ['Diego', 'los tableros de Morropón'], false],
   ['seguimiento_cotizacion_mensual_v2', 'UTILITY', 'Hola {{1}}, ¿salió el proyecto de {{2}}? Si se reactiva, con gusto actualizamos la cotización. ¿Cómo va el tema por su lado?', ['Diego', 'los tableros de Morropón'], false]
 ];
-const ACADEMY_PLANTILLAS = ['academy_nuevo_grupo', 'academy_reactivacion', 'academy_visita_laboratorio', 'academy_separa_vacante'];
+const ACADEMY_PLANTILLAS = ['academy_nuevo_grupo', 'academy_reactivacion', 'academy_visita_laboratorio', 'academy_separa_vacante', 'academy_visita_ultimo_intento'];
 const PLANTILLAS_EXTRA = PLANTILLAS_EXTRA_DEF.map(([name, category, text, ej, botones]) => ({ name, category, language: 'es', components: [
   { type: 'BODY', text, example: { body_text: [ej] } },
   ...(botones ? [{ type: 'BUTTONS', buttons: Object.values(BOTONES).map(t => ({ type: 'QUICK_REPLY', text: t })) }] : [])] }));

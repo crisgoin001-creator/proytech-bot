@@ -600,8 +600,15 @@ async function ventanaAdminAbierta() {
 }
 const aprobados = new Set();  // clientes con envío aprobado en este momento (por chat, nunca global)
 const aprobadosManual = new Set(); // envíos ordenados por Christian con /enviar o /r (pueden ir aunque el chat esté en pausa)
+// Avisos al numero del dueno (993): APAGADOS por decision de Christian (12-dic-2026, approval rec-1212-bot-sin-avisos-993).
+// Los escalados siguen guardados en 'consultas' y Rosa los lee por la API. Para volver a enviarlos: AVISOS_DUENO_WA=si en Render.
+const AVISOS_DUENO_WA = String(process.env.AVISOS_DUENO_WA || 'no').toLowerCase() === 'si';
 async function enviarWhatsApp(to, body) {
   if (!to) { console.error('enviarWhatsApp sin destinatario'); return false; }
+  if (String(to).replace(/\D/g, '') === String(ADMIN_PHONE).replace(/\D/g, '') && !AVISOS_DUENO_WA) {
+    console.log(JSON.stringify({ evento: 'aviso_dueno_omitido', texto: String(body).slice(0, 200) }));
+    return false;
+  }
   if (to === ADMIN_PHONE && !(await ventanaAdminAbierta())) {
     // Ventana cerrada: WhatsApp descartaría el texto libre. Se guarda y se avisa con plantilla.
     avisosPendientesAdmin.push(String(body)); if (avisosPendientesAdmin.length > 30) avisosPendientesAdmin.shift();
@@ -1642,6 +1649,9 @@ async function procesarEmbudo() {
     // Clientes con cotización/negocio abierto: los sigue el Agente Comercial (HubSpot), no el embudo genérico.
     // Sin acceso a HubSpot, por seguridad el embudo solo sigue leads de Academy.
     if (!['academy', 'servicios'].includes(s.linea)) { s.proximoSeguimiento = null; await guardarSesion(s); continue; } // personal/indefinido: nunca
+    // Academy: sin secuencia automatica dia 3 / dia 7 (12-dic-2026, caso Oskar; "no insistir", nada a Walter).
+    // Los toques de Academy los programa Alma en HubSpot (max. 3). Para reactivar: EMBUDO_ACADEMY=si en Render.
+    if (s.linea === 'academy' && process.env.EMBUDO_ACADEMY !== 'si') { s.proximoSeguimiento = null; await guardarSesion(s); continue; }
     if (s.linea !== 'academy') {
       const neg = await seg.tieneNegocioAbierto(s.tel);
       if (neg !== false) { s.proximoSeguimiento = null; await guardarSesion(s); continue; }
