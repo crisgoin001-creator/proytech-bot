@@ -177,6 +177,7 @@ function crear(deps) {
     if (est.enviados[item.tel] === hoy) return { ok: false, motivo: 'ya se le escribió hoy' };
     const s = await deps.obtenerSesion(item.tel);
     if (s.pausadoHasta && s.pausadoHasta > Date.now()) return { ok: false, motivo: 'Christian está atendiendo el chat' };
+    if (deps.bloqueoDuro) { const m = await deps.bloqueoDuro(s); if (m) { if (deps.registrarDecision) await deps.registrarDecision(item.tel, item.plantilla, false, m); return { ok: false, motivo: m }; } } // gg-1912-bot-cierre
     const msgs = await db.mensajesConFecha(item.tel, 20);
     const ultCliente = Math.max(0, ...msgs.filter(m => m.rol === 'user').map(m => Date.parse(m.creado) || 0));
     const ultNuestro = Math.max(0, ...msgs.filter(m => m.rol !== 'user').map(m => Date.parse(m.creado) || 0));
@@ -240,6 +241,7 @@ function crear(deps) {
         if (est.enviados[tel] === hoy) continue;
         const s = await deps.obtenerSesion(tel);
         if (s.pausadoHasta && s.pausadoHasta > Date.now()) { infAca.push(`⛔ ${c.firstname || tel} — Christian está atendiendo el chat`); continue; }
+        if (deps.bloqueoDuro) { const m = await deps.bloqueoDuro(s); if (m) { infAca.push(`⛔ ${c.firstname || tel} — ${m}`); if (deps.registrarDecision) await deps.registrarDecision(tel, pl, false, m); continue; } } // gg-1912-bot-cierre
         const msgs = await db.mensajesConFecha(tel, 20);
         const ultNuestro = Math.max(0, ...msgs.filter(m => m.rol !== 'user').map(m => Date.parse(m.creado) || 0));
         if (ultNuestro && Date.now() - ultNuestro < 36 * 36e5) { infAca.push(`⛔ ${c.firstname || tel} — se le escribió hace menos de 36 h`); continue; }

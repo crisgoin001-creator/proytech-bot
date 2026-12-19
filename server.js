@@ -31,6 +31,10 @@ const HORA = 36e5, DIA = 24 * HORA;
 const PAUSA_HORAS = Number(process.env.PAUSA_HORAS || 12); // horas que el bot calla cuando tú respondes
 const INBOX_KEY = process.env.INBOX_KEY || process.env.CRON_SECRET || '';
 const ETAPAS_ACTIVAS = ['perfilando', 'interesado', 'pensando', 'objecion', 'listo'];
+// 19-dic-2026 (gg-1912-bot-cierre): chats cerrados a mano por Christian. El bot no les vuelve a escribir solo.
+const CERRADOS_MANUAL = new Set(String(process.env.CERRADOS_MANUAL || '').split(',').map(x => x.trim()).filter(Boolean).concat(['51908527408', 'PE.1165777355941256']));
+const PLANTILLAS_SEG_AUTO = process.env.PLANTILLAS_SEG_AUTO !== 'no'; // 'no' = ninguna plantilla/recordatorio automático del embudo
+const DIAS_MANUAL_BLOQUEA = Number(process.env.DIAS_MANUAL_BLOQUEA || 30);
 
 const app = express();
 app.use(express.json({ verify: (req, _res, buf) => { req.rawBody = buf; } }));
@@ -143,7 +147,7 @@ function quitarPreguntaRepetida(s, resp) {
         const ini = Math.max(txt.lastIndexOf('.', m.index), txt.lastIndexOf('!', m.index), txt.lastIndexOf('\n', m.index));
         const base = txt.slice(0, ini + 1).trim();
         const resto = txt.slice(m.index + m[0].length).match(/https?:\/\/\S+/);
-        return (base.length >= 15 ? base + ' ' : '') + 'Con lo que nos indicó, nuestro equipo avanza con la propuesta y le confirmamos por aquí.' + (resto ? '\n\nMás detalle de la solución: ' + resto[0] : '');
+        return (base.length >= 15 ? base + ' ' : '') + 'Con lo que nos indicó, lo revisamos con el equipo y le confirmamos por aquí.' + (resto ? '\n\nMás detalle de la solución: ' + resto[0] : '');
       }
     }
   }
@@ -164,7 +168,7 @@ function reforzarSalida(s, out, texto) {
     const mq = out.respuesta.match(/[^.!?\n]*\?/);
     if (hechas >= 2 && mq) {
       const base = out.respuesta.slice(0, mq.index).trim();
-      out.respuesta = (base.length >= 15 ? base + ' ' : '') + 'Con lo que nos indicó, nuestro equipo avanza con la propuesta y le confirmamos por aquí.';
+      out.respuesta = (base.length >= 15 ? base + ' ' : '') + 'Con lo que nos indicó, lo revisamos con el equipo y le confirmamos por aquí.';
       out.consultar_admin = true;
       out.pregunta_admin = out.pregunta_admin || '📋 Ya se hicieron 2 preguntas; pasa a cotización.';
     }
@@ -221,6 +225,8 @@ function sinPromesas(t) {
     .replace(/((?:visit|pasar|ir a|llegar|revisar|atender)[^.?!\n]*?)\s*(?:hoy mismo|hoy|mañana|esta (?:tarde|noche|semana)|en (?:unas? )?\d+\s*horas?)\b/gi, '$1')
     .replace(/(?:dictar(?:lo|la)? )?en su planta o en nuestro laboratorio[^.?!\n]*/gi, 'según la modalidad que coordinemos con usted')
     .replace(/\be (Dotec|beRobox)\b/g, 'y $1')
+    .replace(/nuestro equipo (?:ya )?avanza con (?:la|su) propuesta/gi, 'lo revisamos con el equipo')
+    .replace(/(^|[.!?]\s+)(?:S[ií],?\s+)?(?:s[ií]\s+)?(?:podemos|podr[ií]amos)\s+(?:modificar|cambiar|hacer|reparar|programar|implementar|adaptar|ajustar|instalar)\b[^.!?\n]*[.!]/gi, '$1Lo revisamos con el equipo y le confirmamos por aquí.')
     .replace(/(^|[.!?]\s+)Tenemos (?:amplia |mucha |bastante )?experiencia (?:en|con) [^.!?\n]*[.!]\s*/gi, '$1')
     .replace(/(^|[.!?]\s+)[^.!?\n]*(?:donde m[aá]s trabajamos|tenemos (amplia |buena )?cobertura|zona norte donde|es nuestra especialidad|somos l[ií]deres|hemos hecho muchos)[^.!?\n]*[.!]\s*/gi, '$1');
 }
@@ -258,6 +264,8 @@ async function enviarYRegistrar(s, textoOriginal) {
       await db.guardarMensaje(s.tel, 'assistant', parte);
     }
   }
+  // Proveedor/spam: tras el acuse a contacto@, el bot no sigue conversando (gg-1912-bot-cierre)
+  if (okTodo && s.tel !== ADMIN_PHONE && /env[ií]en?\s+su\s+(propuesta|informaci[oó]n|cat[aá]logo|oferta)[^\n]*contacto@proytechautomation\.com/i.test(texto)) await marcarCierre(s.tel, 'proveedor', 'acuse a proveedor/spam');
   s.inicioRespuesta = null;
   return okTodo;
 }
@@ -826,7 +834,8 @@ async function registrarEcoManual(eco) {
   s.pendiente = null;
   for (const [idc, pc] of pendientes) if (pc.tel === tel) pendientes.delete(idc);
   await db.cerrarConsultasDe(tel).catch(e => console.error('Error cerrando consultas:', e.message));
-  if (!s.proximoSeguimiento && ETAPAS_ACTIVAS.includes(s.etapa)) s.proximoSeguimiento = Date.now() + PRIMER_SEG_MIN * 60000;
+  s.proximoSeguimiento = null; // 19-dic (gg-1912-bot-cierre): si Christian escribe a mano, el bot NO programa recordatorios solo
+  await marcarCierre(tel, 'manual', 'Christian escribió a mano');
   const yaPausado = s.pausadoHasta && s.pausadoHasta > Date.now();
   s.pausadoHasta = Date.now() + PAUSA_HORAS * HORA;
   await guardarSesion(s);
@@ -942,14 +951,14 @@ async function procesarComandoAdmin(texto) {
   // Instrucciones para el bot (no para el cliente): cerrar la consulta y dejar que Christian atienda
   if (/^(no (le )?(contestes|respondas|escribas)|yo (le )?(respondo|contesto|escribo|me encargo)|d[eé]ja(lo|la)|ignora|espera|no env[ií]es)/i.test(indicacion)) {
     pendientes.delete(id); await db.cerrarConsulta(id);
-    const sx = await obtenerSesion(p.tel); sx.pendiente = null; sx.pausadoHasta = Date.now() + PAUSA_HORAS * HORA; await guardarSesion(sx);
+    const sx = await obtenerSesion(p.tel); sx.pendiente = null; sx.pausadoHasta = Date.now() + PAUSA_HORAS * HORA; sx.proximoSeguimiento = null; await guardarSesion(sx); await marcarCierre(p.tel, 'cerrado', 'Christian: yo me encargo / no enviar');
     await enviarWhatsApp(ADMIN_PHONE, `👌 Entendido: no respondo a ${p.tel}. Pausé el bot ${PAUSA_HORAS} h en ese chat (reactiva con /bot ${p.tel}).`);
     return true;
   }
   let final = esOk && p.borrador ? p.borrador : await redactarConIndicacion(s, p.consulta, indicacion);
   if (final && /^\s*NO_ENVIAR\s*$/.test(final)) {
     pendientes.delete(id); await db.cerrarConsulta(id);
-    const sx = await obtenerSesion(p.tel); sx.pendiente = null; sx.pausadoHasta = Date.now() + PAUSA_HORAS * HORA; await guardarSesion(sx);
+    const sx = await obtenerSesion(p.tel); sx.pendiente = null; sx.pausadoHasta = Date.now() + PAUSA_HORAS * HORA; sx.proximoSeguimiento = null; await guardarSesion(sx); await marcarCierre(p.tel, 'cerrado', 'Christian: yo me encargo / no enviar');
     await enviarWhatsApp(ADMIN_PHONE, `👌 Entendido: no le escribo a ${p.tel}. Bot en pausa ${PAUSA_HORAS} h en ese chat.`);
     return true;
   }
@@ -1098,7 +1107,7 @@ async function descargarImagenWA(mediaId) {
 
 // ---------- Agrupación: si el cliente manda varios mensajes seguidos, se espera y se responde a todo junto ----------
 const colas = new Map();
-const ESPERA_AGRUPAR_MS = Number(process.env.ESPERA_AGRUPAR_MS || 6000);
+const ESPERA_AGRUPAR_MS = Number(process.env.ESPERA_AGRUPAR_MS || 12000); // 19-dic: 12 s para juntar foto + texto en UNA respuesta
 function encolarMensaje(msg, contacto) {
   const tel = msg.from || msg.from_user_id;
   const agrupable = ['text', 'image', 'document', 'video'].includes(msg.type);
@@ -1325,6 +1334,9 @@ async function procesarMensaje(msg, contacto) {
     await enviarWhatsApp(ADMIN_PHONE, `💬 +${tel}${s.nombre ? ' (' + s.nombre + ')' : ''}: "${texto}"\n(bot en pausa — responde con /r ${tel} tu mensaje)`);
     return;
   }
+
+  // Proveedor/spam que ya recibió el acuse: no se sigue conversando (gg-1912-bot-cierre)
+  { const cz = (await cierres())[String(tel)]; if (cz && cz.tipo === 'proveedor') { await guardarSesion(s); console.log(JSON.stringify({ evento: 'proveedor_sin_respuesta', tel })); return; } }
 
   // Imán CHECKLIST (Reels FB/IG): Christian lo aprueba con /checklist tel; automático si CHECKLIST_AUTO=si o sin modo supervisado
   if (/\bcheck\s*-?\s*list\b/i.test(texto || '') && !(s.historial || []).some(m => /\[Documento: checklist PDF\]/.test(m.content || ''))) {
@@ -1633,6 +1645,58 @@ const EMBUDO_AUTO = process.env.EMBUDO_AUTO !== 'no';
 const EMBUDO_LIBRE = process.env.EMBUDO_LIBRE === 'si' && !MODO_SUPERVISADO;
 const EMBUDO_MAX_DIAS = Number(process.env.EMBUDO_MAX_DIAS || 10); // leads más antiguos no reciben plantillas (evita "despertar" chats viejos de golpe)
 const EMBUDO_MAX_POR_RONDA = 5;
+// ---------- Filtro antes de CADA envío automático (gg-1912-bot-cierre, 19-dic-2026) ----------
+// Regla de Christian: chat cerrado = el bot NO vuelve a escribir solo (ni recordatorios ni seguimiento) salvo que el cliente escriba primero.
+// Nada de madrugada. Si hay duda, NO se envía. Cada decisión queda en seguimiento/decisiones.json (/lectura/decisiones).
+const RX_NO_CLIENTE = /\b(no (me |nos )?interesa|no,? gracias|ya no (lo |la )?(necesito|necesitamos|requiero|requerimos)|ya (lo |la )?(solucion|resolv|consegu|compr|repar)|no por ahora|no estamos interesad|no me escriban|no nos escriban|ya tenemos proveedor)/i;
+const RX_NO_NOSOTROS = /(no vemos ese tipo|no vemos eso|no atendemos|no realizamos (ese|este|esas|esos)|no hacemos (ese|este|esas|esos)|no trabajamos (ese|este|con ese)|fuera de nuestro alcance|no podemos ayudarle|no lo atendemos|no es algo que hagamos)/i;
+const RX_DESPEDIDA = /\b(le agradezco|muchas gracias|gracias por (la|su) (respuesta|atenci[oó]n|ayuda)|agradezco la respuesta|ok,? gracias)\b/i;
+let cacheCierres = null;
+async function cierres() { if (!cacheCierres) cacheCierres = (await db.cargarJSON('seguimiento/cerrados.json').catch(() => null)) || {}; return cacheCierres; }
+async function marcarCierre(tel, tipo, motivo) {
+  try { const c = await cierres(); c[String(tel)] = { tipo, motivo, ts: new Date().toISOString() }; await db.guardarJSON('seguimiento/cerrados.json', c); }
+  catch (e) { console.error('marcarCierre:', e.message); }
+}
+async function registrarDecision(tel, tipo, enviar, motivo) {
+  const ev = { evento: 'decision_envio_auto', tel, tipo, enviar, motivo: String(motivo || '').slice(0, 300), ts: new Date().toISOString() };
+  console.log(JSON.stringify(ev));
+  try { const log = (await db.cargarJSON('seguimiento/decisiones.json')) || []; log.push(ev); await db.guardarJSON('seguimiento/decisiones.json', log.slice(-300)); } catch (e) { console.error('Log decisión:', e.message); }
+}
+// Reglas duras (sin IA). Devuelve el motivo para NO enviar, o null. incluirManual: Christian escribió a mano hace < 30 días.
+async function bloqueoDuro(s, incluirManual = false) {
+  const tel = String(s.tel);
+  if (CERRADOS_MANUAL.has(tel)) return 'chat cerrado a mano por Christian';
+  const c = (await cierres())[tel];
+  if (c && (c.tipo === 'cerrado' || c.tipo === 'proveedor')) return `chat cerrado (${c.motivo})`;
+  if (c && c.tipo === 'manual' && incluirManual && Date.now() - Date.parse(c.ts) < DIAS_MANUAL_BLOQUEA * DIA) return `Christian escribió a mano el ${String(c.ts).slice(0, 10)} (menos de ${DIAS_MANUAL_BLOQUEA} días)`;
+  if (['perdido', 'no_interesado', 'cerrado', 'ganado', 'descartado'].includes(s.etapa)) return `etapa ${s.etapa}`;
+  const h = s.historial || [];
+  if (RX_NO_CLIENTE.test(h.filter(x => x.role === 'user').map(x => x.content || '').join('\n'))) return 'el cliente dijo que no';
+  if (RX_NO_NOSOTROS.test(h.filter(x => x.role === 'assistant').map(x => x.content || '').join('\n'))) return 'ya le dijimos que no lo atendemos';
+  const ult = h[h.length - 1];
+  if (ult && ult.role === 'user' && RX_DESPEDIDA.test(ult.content || '')) return 'el cliente agradeció y se despidió';
+  return null;
+}
+const SYS_FILTRO = 'Eres el supervisor de seguimiento de ProyTech Automatización (Lima): tableros eléctricos y de control, automatización industrial (PLC, HMI, variadores), final de línea (paletizado, envoltura) y un curso presencial de PLC Siemens. Decides si tiene sentido enviar AHORA un recordatorio automático a este chat de WhatsApp. Responde SOLO un JSON: {"enviar":"SI" o "NO","motivo":"una línea"}. Responde NO si: el tema ya se cerró; se le dijo que no lo atendemos o "no vemos eso"; el cliente dijo que no o ya lo resolvió; el cliente agradeció y se despidió; alguien de ProyTech ya respondió a mano y quedó en algo; el pedido está fuera de lo que hacemos (reparar PC o electrónica, fabricar máquinas mecánicas, etc.); es un proveedor, spam o un mensaje sin pedido; o tienes cualquier duda. Responde SI solo si el cliente mostró interés real en algo que hacemos y la conversación quedó abierta esperando su respuesta.';
+async function debeEnviarAuto(s, tipo) {
+  const no = async m => { await registrarDecision(s.tel, tipo, false, m); return false; };
+  if (!PLANTILLAS_SEG_AUTO) return no('envíos automáticos apagados (PLANTILLAS_SEG_AUTO=no)');
+  if (s.pausadoHasta && s.pausadoHasta > Date.now()) return no('chat pausado: lo atiende Christian');
+  const dia = new Date().toLocaleDateString('en-US', { timeZone: 'America/Lima', weekday: 'short' });
+  const h = horaLima();
+  if (['Sat', 'Sun'].includes(dia) || h < 9 || h >= 18) return no('fuera de horario (solo L-V 9:00-18:00)');
+  const dura = await bloqueoDuro(s, true);
+  if (dura) return no(dura);
+  try {
+    const hist = (s.historial || []).slice(-30).map(x => `${x.role === 'user' ? 'CLIENTE' : 'PROYTECH'}: ${String(x.content || '').slice(0, 400)}`).join('\n');
+    const r = await llamarModelo(SYS_FILTRO, [{ role: 'user', content: `Envío propuesto: ${tipo}\nLínea: ${s.linea || '-'} · Etapa: ${s.etapa || '-'}\nResumen: ${s.resumen || '-'}\n\nHistorial del chat:\n${hist || '(vacío)'}` }], 150);
+    const j = extraerJSON(r) || {};
+    if (!/^s[ií]$/i.test(String(j.enviar || '').trim())) return no(`IA: ${j.motivo || 'respuesta no clara (por duda, no se envía)'}`);
+    await registrarDecision(s.tel, tipo, true, `IA: ${j.motivo || 'sí'}`);
+    return true;
+  } catch (e) { return no('no se pudo consultar a la IA (por duda, no se envía): ' + e.message); }
+}
+
 async function procesarEmbudo() {
   if (!EMBUDO_AUTO) return { revisados: 0, enviados: 0, manuales: 0 };
   const ahora = Date.now();
@@ -1666,7 +1730,7 @@ async function procesarEmbudo() {
           const manana = proximaHoraLima(8, 30);
           if (manana < finVentana) s.proximoSeguimiento = manana; else { s.seguimientos = 3; s.proximoSeguimiento = fechaPlantilla(s, 0); }
         } else {
-          if (await seguimientoLibre(s, paso)) enviados++;
+          if ((await debeEnviarAuto(s, 'seguimiento_libre')) && await seguimientoLibre(s, paso)) enviados++;
           s.seguimientos = paso + 1;
           if (paso === 0) s.proximoSeguimiento = Date.now() + 50 * 60000;            // ~1 h desde la respuesta
           else if (paso === 1) {                                                   // fin del día (~19:30) o +3 h
@@ -1679,6 +1743,7 @@ async function procesarEmbudo() {
         else {
           const tpl = paso === 3 ? TEMPLATE_D3 : TEMPLATE_D7;
           if (plantillasRonda >= EMBUDO_MAX_POR_RONDA) { s.proximoSeguimiento = ahora + 30 * 60000; await guardarSesion(s); continue; }
+          if (!(await debeEnviarAuto(s, tpl))) { s.seguimientos = 5; s.proximoSeguimiento = null; await guardarSesion(s); continue; }
           plantillasRonda++;
           let okTpl = false;
           aprobados.add(s.tel); try { okTpl = tpl && await enviarPlantilla(s.tel, tpl, s.nombre); } finally { aprobados.delete(s.tel); }
@@ -1721,7 +1786,7 @@ async function enviarResumenDiario() {
 }
 
 // Ejecutor de la cola de seguimientos que deja el Agente Comercial en HubSpot. Apagado salvo SEG_ACTIVO=si; espera /seg ok salvo SEG_APROBACION=no.
-const seg = SEG.crear({ db, enviarWhatsApp, enviarPlantilla, aprobados, obtenerSesion, guardarSesion, ADMIN_PHONE });
+const seg = SEG.crear({ db, enviarWhatsApp, enviarPlantilla, aprobados, obtenerSesion, guardarSesion, ADMIN_PHONE, bloqueoDuro, registrarDecision });
 setInterval(() => seg.tick().catch(e => console.error('seg', e.message)), 5 * 60 * 1000);
 setInterval(() => ejecutarSeguimientos().catch(e => console.error(e)), 30 * 60 * 1000);
 setInterval(() => procesarEmbudo().catch(e => console.error(e)), 2 * 60 * 1000);
@@ -1863,6 +1928,7 @@ app.get('/lectura/entregas', async (req, res) => {
   const desde = Date.now() - Math.min(720, Number(req.query.horas) || 72) * 36e5;
   res.json({ fallidas: fallidasCache.filter(f => Date.parse(f.fecha) >= desde) });
 });
+app.get('/lectura/decisiones', async (req, res) => { if (!lecturaOk(req)) return res.sendStatus(403); res.json({ decisiones: (await db.cargarJSON('seguimiento/decisiones.json').catch(() => null)) || [], cerrados: await cierres() }); });
 app.get('/lectura/consultas', async (req, res) => { if (!lecturaOk(req)) return res.sendStatus(403); res.json(await db.consultasAbiertas()); });
 
 require('./bandeja')(app, { db, sesiones, obtenerSesion, guardarSesion, responderManual, INBOX_KEY, PAUSA_HORAS });
