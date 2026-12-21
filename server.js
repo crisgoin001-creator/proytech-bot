@@ -1678,6 +1678,22 @@ async function bloqueoDuro(s, incluirManual = false) {
   return null;
 }
 const SYS_FILTRO = 'Eres el supervisor de seguimiento de ProyTech Automatización (Lima): tableros eléctricos y de control, automatización industrial (PLC, HMI, variadores), final de línea (paletizado, envoltura) y un curso presencial de PLC Siemens. Decides si tiene sentido enviar AHORA un recordatorio automático a este chat de WhatsApp. Responde SOLO un JSON: {"enviar":"SI" o "NO","motivo":"una línea"}. Responde NO si: el tema ya se cerró; se le dijo que no lo atendemos o "no vemos eso"; el cliente dijo que no o ya lo resolvió; el cliente agradeció y se despidió; alguien de ProyTech ya respondió a mano y quedó en algo; el pedido está fuera de lo que hacemos (reparar PC o electrónica, fabricar máquinas mecánicas, etc.); es un proveedor, spam o un mensaje sin pedido; o tienes cualquier duda. Responde SI solo si el cliente mostró interés real en algo que hacemos y la conversación quedó abierta esperando su respuesta.';
+// rev-1912-1945-bot-horario (Christian 21-dic, opción A): si el único motivo para no enviar es el horario
+// o el fin de semana, el envío se pasa al próximo día hábil 9:30 (Lima) sin tocar la secuencia.
+function fueraDeHorarioAuto() {
+  const dia = new Date().toLocaleDateString('en-US', { timeZone: 'America/Lima', weekday: 'short' });
+  const h = horaLima();
+  return ['Sat', 'Sun'].includes(dia) || h < 9 || h >= 18;
+}
+function proximoHabilLima(h = 9, m = 30) {
+  let t = proximaHoraLima(h, m);
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(t).toLocaleDateString('en-US', { timeZone: 'America/Lima', weekday: 'short' });
+    if (!['Sat', 'Sun'].includes(d)) break;
+    t += DIA;
+  }
+  return t;
+}
 async function debeEnviarAuto(s, tipo) {
   const no = async m => { await registrarDecision(s.tel, tipo, false, m); return false; };
   if (!PLANTILLAS_SEG_AUTO) return no('envíos automáticos apagados (PLANTILLAS_SEG_AUTO=no)');
@@ -1729,6 +1745,9 @@ async function procesarEmbudo() {
         else if (h < 8 || h >= 21) { // recordatorios solo de día; de noche el bot SOLO responde si el cliente escribe
           const manana = proximaHoraLima(8, 30);
           if (manana < finVentana) s.proximoSeguimiento = manana; else { s.seguimientos = 3; s.proximoSeguimiento = fechaPlantilla(s, 0); }
+        } else if (fueraDeHorarioAuto()) { // horario/fin de semana: no se salta el paso; se reintenta el próximo día hábil si cabe en la ventana
+          const habil = proximoHabilLima(9, 30);
+          if (habil < finVentana) s.proximoSeguimiento = habil; else { s.seguimientos = 3; s.proximoSeguimiento = fechaPlantilla(s, 0); }
         } else {
           if ((await debeEnviarAuto(s, 'seguimiento_libre')) && await seguimientoLibre(s, paso)) enviados++;
           s.seguimientos = paso + 1;
@@ -1739,7 +1758,10 @@ async function procesarEmbudo() {
           } else s.proximoSeguimiento = fechaPlantilla(s, 0);
         }
       } else if (paso === 3 || paso === 4) {
-        if (h < 9 || h >= 20) { s.proximoSeguimiento = proximaHoraLima(9, 30); }
+        if (fueraDeHorarioAuto()) { // solo horario/fin de semana: se pasa al próximo día hábil 9:30, sin tocar seguimientos
+          s.proximoSeguimiento = proximoHabilLima(9, 30);
+          await registrarDecision(s.tel, paso === 3 ? TEMPLATE_D3 : TEMPLATE_D7, false, 'fuera de horario: reprogramado al próximo día hábil 9:30 (secuencia intacta)');
+        }
         else {
           const tpl = paso === 3 ? TEMPLATE_D3 : TEMPLATE_D7;
           if (plantillasRonda >= EMBUDO_MAX_POR_RONDA) { s.proximoSeguimiento = ahora + 30 * 60000; await guardarSesion(s); continue; }
